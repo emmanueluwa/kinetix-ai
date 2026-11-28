@@ -4,13 +4,21 @@ from typing import Annotated
 
 import jwt
 import redis.asyncio as redis
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
 
 bearer_scheme = HTTPBearer(auto_error=True)
+
+_SLIDING_WINDOW_LUA = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, ARGV[1])
+redis.call('ZADD', KEYS[1], ARGV[2], ARGV[3])
+local count = redis.call('ZCARD', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[4])
+return count
+"""
 
 
 class AuthenticatedUser(BaseModel):
@@ -32,8 +40,10 @@ async def get_current_user(
             options={"require": ["sub", "exp"]},
         )
         user_id = uuid.UUID(str(payload["sub"]))
-        return AuthenticatedUser(user_id=user_id, email=payload.get("email"))
-    except (jwt.PyJWTError, ValueError) as exc:
+        email_raw = payload.get("email")
+        email = email_raw if isinstance(email_raw, str) else None
+        return AuthenticatedUser(user_id=user_id, email=email)
+    except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired authentication token.",
@@ -42,7 +52,7 @@ async def get_current_user(
 
 
 class RateLimiter:
-    """Sliding-window per-user rate limiter backed by Redis."""
+    """Atomic sliding-window per-user rate limiter backed by Redis."""
 
     def __init__(self, redis_client: redis.Redis) -> None:
         self.redis = redis_client
@@ -51,18 +61,49 @@ class RateLimiter:
         key = f"ratelimit:ai:{user_id}"
         now_ms = int(time.time() * 1000)
         window_start_ms = now_ms - 60_000
+        member = f"{now_ms}:{uuid.uuid4().hex[:8]}"
 
-        async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.zremrangebyscore(key, 0, window_start_ms)
-            pipe.zadd(key, {f"{now_ms}:{uuid.uuid4().hex[:6]}": now_ms})
-            pipe.zcard(key)
-            pipe.expire(key, 65)
-            results = await pipe.execute()
-
-        request_count: int = results[2]
+        request_count = int(
+            await self.redis.eval(
+                _SLIDING_WINDOW_LUA,
+                1,
+                key,
+                str(window_start_ms),
+                str(now_ms),
+                member,
+                "65",
+            )
+        )
         if request_count > limit_per_minute:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=f"AI rate limit exceeded ({limit_per_minute} requests/minute). Try again shortly.",
                 headers={"Retry-After": "60"},
             )
+
+
+async def enforce_ai_rate_limit(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> None:
+    redis_client: redis.Redis | None = getattr(request.app.state, "redis", None)
+    if redis_client is None:
+        if settings.app_env == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate-limiting service unavailable.",
+            )
+        return
+
+    try:
+        limiter = RateLimiter(redis_client)
+        await limiter.check_ai_quota(user.user_id, settings.ai_rate_limit_per_minute)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if settings.app_env == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate-limiting check failed.",
+            ) from exc

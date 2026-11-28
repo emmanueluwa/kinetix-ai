@@ -30,34 +30,41 @@ def create_app() -> FastAPI:
         app.state.db_engine = engine
         app.state.session_factory = session_factory
 
-        # Initialize Redis rate-limiter client if reachable
         redis_client: redis.Redis | None = None
         try:
             redis_client = redis.from_url(
                 settings.redis_url.get_secret_value(),
                 encoding="utf-8",
                 decode_responses=True,
+                socket_connect_timeout=2.0,
+                socket_timeout=2.0,
             )
             await redis_client.ping()
             app.state.redis = redis_client
         except Exception:
+            if redis_client is not None:
+                await redis_client.aclose()
             app.state.redis = None
 
-        # Auto-create tables in development/staging for fast local testing
-        if settings.app_env in ("development", "staging"):
+        # Use Alembic migrations for production; create_all only in local dev
+        if settings.app_env == "development":
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
 
         yield
 
-        if redis_client is not None:
-            await redis_client.aclose()
+        if app.state.redis is not None:
+            await app.state.redis.aclose()
         await engine.dispose()
 
+    is_prod = settings.app_env == "production"
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
-        debug=settings.debug,
+        debug=False if is_prod else settings.debug,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
         lifespan=lifespan,
     )
 
@@ -67,8 +74,8 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
     app.include_router(v1_router)

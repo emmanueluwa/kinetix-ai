@@ -1,7 +1,7 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Any
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     s3_secret_access_key: SecretStr
     s3_bucket_name: str = "kinetix-private-uploads"
     s3_region: str = "auto"
-    presigned_url_expiry_seconds: int = 300
+    presigned_url_expiry_seconds: int = Field(default=300, ge=30, le=3600)
 
     # AI Providers (Primary + Failover)
     gemini_api_key: SecretStr
@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     fallback_vision_model: str = "openai:gpt-4o"
 
     # Rate Limiting (Requests per minute per user)
-    ai_rate_limit_per_minute: int = 10
+    ai_rate_limit_per_minute: int = Field(default=10, ge=1, le=600)
 
     # Observability (Pydantic Logfire / OpenTelemetry)
     logfire_token: SecretStr | None = None
@@ -50,6 +50,31 @@ class Settings(BaseSettings):
     xai_api_key: SecretStr | None = Field(default=None)
     xai_model: str = Field(default="grok-4.7")
     ai_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
+
+    @field_validator("allowed_origins", mode="before")
+    @classmethod
+    def _parse_allowed_origins(cls, value: Any) -> list[str]:
+        if isinstance(value, str):
+            origins = [
+                item.strip().rstrip("/") for item in value.split(",") if item.strip()
+            ]
+            return origins or ["http://localhost:3000"]
+        if isinstance(value, list):
+            return [
+                str(item).strip().rstrip("/") for item in value if str(item).strip()
+            ]
+        return ["http://localhost:3000"]
+
+    @model_validator(mode="after")
+    def _validate_production_safety(self) -> "Settings":
+        if self.app_env == "production":
+            if self.debug:
+                raise ValueError("DEBUG must be false in production.")
+            if "*" in self.allowed_origins:
+                raise ValueError(
+                    "Wildcard '*' is not allowed in allowed_origins in production."
+                )
+        return self
 
 
 @lru_cache

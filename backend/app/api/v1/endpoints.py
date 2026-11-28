@@ -1,3 +1,5 @@
+import posixpath
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
@@ -9,7 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import Settings, get_settings
-from app.core.security import AuthenticatedUser, RateLimiter, get_current_user
+from app.core.security import (
+    AuthenticatedUser,
+    enforce_ai_rate_limit,
+    get_current_user,
+)
 from app.db.models import DailyWorkoutPlan, PhotoRole, PhysiquePhoto, UserProfile
 from app.services.ai_coach import (
     AICoachService,
@@ -20,6 +26,10 @@ from app.services.storage import ObjectStorageService
 from app.services.vision_align import PhysiqueVisionNormalizer
 
 router = APIRouter(prefix="/api/v1", tags=["kinetix-v1"])
+
+_RAW_OBJECT_KEY_RE = re.compile(
+    r"^users/[0-9a-fA-F-]{36}/raw/[0-9a-fA-F-]{36}\.(jpg|webp)$"
+)
 
 
 async def get_db_session(request: Request) -> Any:
@@ -43,16 +53,25 @@ def get_ai_coach(
     return AICoachService(settings)
 
 
-async def enforce_ai_rate_limit(
-    request: Request,
-    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> None:
-    redis_client = getattr(request.app.state, "redis", None)
-    if redis_client is None:
-        return
-    limiter = RateLimiter(redis_client)
-    await limiter.check_ai_quota(user.user_id, settings.ai_rate_limit_per_minute)
+def _validate_tenant_raw_object_key(object_key: str, user_id: uuid.UUID) -> str:
+    cleaned = object_key.strip()
+    if "\\" in cleaned or ".." in cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid storage object key.",
+        )
+    normalized = posixpath.normpath(cleaned)
+    expected_prefix = f"users/{user_id}/raw/"
+    if (
+        normalized != cleaned
+        or not normalized.startswith(expected_prefix)
+        or not _RAW_OBJECT_KEY_RE.match(normalized)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied to storage key outside tenant boundary.",
+        )
+    return normalized
 
 
 class ProfileUpsertRequest(BaseModel):
@@ -266,16 +285,11 @@ async def process_and_analyze_photo(
     normalizer: Annotated[PhysiqueVisionNormalizer, Depends(get_normalizer)],
     coach: Annotated[AICoachService, Depends(get_ai_coach)],
 ) -> PhotoAnalysisResponse:
-    expected_prefix = f"users/{user.user_id}/"
-    if not body.object_key.startswith(expected_prefix):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied to storage key outside tenant boundary.",
-        )
+    validated_key = _validate_tenant_raw_object_key(body.object_key, user.user_id)
 
     profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
 
-    raw_bytes = storage.download_bytes(body.object_key)
+    raw_bytes = storage.download_bytes(validated_key)
     sanitized_bytes = storage.strip_exif_and_encode_webp(raw_bytes)
     norm_result = normalizer.normalize_and_measure(sanitized_bytes)
 
@@ -326,10 +340,11 @@ async def process_and_analyze_photo(
         if norm_result.waist_to_hip_ratio is not None
         else "N/A"
     )
+    weight_label = f"{body.weight_kg} kg" if body.weight_kg is not None else "unlogged"
     goal_with_metrics = (
         f"{profile.goal_summary} "
         f"(Role: {body.role.value}; "
-        f"Weight: {f'{body.weight_kg} kg' if body.weight_kg is not None else 'unlogged'}; "
+        f"Weight: {weight_label}; "
         f"Shoulder:Waist: {swr}; "
         f"Waist:Hip: {whr}; "
         f"Notes: {body.user_notes or 'None'})"
@@ -361,7 +376,7 @@ async def process_and_analyze_photo(
     photo = PhysiquePhoto(
         user_id=user.user_id,
         role=body.role,
-        raw_storage_key=body.object_key,
+        raw_storage_key=validated_key,
         aligned_storage_key=aligned_key,
         weight_kg=body.weight_kg,
         user_notes=body.user_notes,
