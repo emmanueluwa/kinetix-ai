@@ -5,12 +5,14 @@ from contextlib import asynccontextmanager
 
 import jwt
 import redis.asyncio as redis
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 from pydantic import BaseModel
 
 from app.api.v1.endpoints import router as v1_router
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.telemetry import configure_telemetry
 from app.db.models import Base, create_engine_and_sessionmaker
 
@@ -19,6 +21,17 @@ class DevTokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user_id: uuid.UUID
+
+
+class GoogleLoginRequest(BaseModel):
+    id_token: str
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user_id: uuid.UUID
+    email: str | None = None
 
 
 def create_app() -> FastAPI:
@@ -74,11 +87,72 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
     app.include_router(v1_router)
+
+    @app.post(
+        "/api/v1/auth/google",
+        response_model=AuthTokenResponse,
+        tags=["auth"],
+    )
+    async def login_with_google(
+        body: GoogleLoginRequest,
+        app_settings: Settings = Depends(get_settings),
+    ) -> AuthTokenResponse:
+        google_client_id = getattr(app_settings, "google_client_id", None)
+        if not google_client_id:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google Sign-In is not configured.",
+            )
+
+        try:
+            claims = google_id_token.verify_oauth2_token(
+                body.id_token,
+                google_requests.Request(),
+                audience=google_client_id,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired Google ID token.",
+            ) from exc
+
+        google_sub = claims.get("sub")
+        if not isinstance(google_sub, str) or not google_sub:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Google token missing subject.",
+            )
+
+        email_verified = claims.get("email_verified")
+        email = (
+            claims.get("email")
+            if email_verified and isinstance(claims.get("email"), str)
+            else None
+        )
+
+        tenant_user_id = uuid.uuid5(uuid.NAMESPACE_DNS, f"google:{google_sub}")
+        now = int(time.time())
+        access_token = jwt.encode(
+            {
+                "sub": str(tenant_user_id),
+                "email": email,
+                "iat": now,
+                "exp": now + 3600,
+            },
+            app_settings.secret_key.get_secret_value(),
+            algorithm="HS256",
+        )
+
+        return AuthTokenResponse(
+            access_token=access_token,
+            user_id=tenant_user_id,
+            email=email,
+        )
 
     @app.get("/health", tags=["system"])
     async def healthcheck() -> dict[str, str]:

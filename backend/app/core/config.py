@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     xai_api_key: SecretStr | None = Field(default=None)
     xai_model: str = Field(default="grok-4.7")
     ai_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
+    # Google Sign-In (OIDC ID Token verification)
+    google_client_id: str | None = None
 
     @field_validator("allowed_origins", mode="before")
     @classmethod

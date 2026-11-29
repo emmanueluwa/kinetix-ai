@@ -1,159 +1,243 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { api, fetchDevToken, UserProfile } from "@/lib/api";
-import { PhotoCheckinCard } from "@/features/photos/PhotoCheckinCard";
-import { PhotoHistoryCard } from "@/features/photos/PhotoHistoryCard";
+import { useCallback, useEffect, useState } from "react";
+import { api, type DailyWorkout, type UserProfile } from "@/lib/api";
+import { GoogleSignInCard } from "@/features/auth/GoogleSignInCard";
 import { ProfileCard } from "@/features/profile/ProfileCard";
+import {
+  fetchPhotoHistory,
+  PhotoCheckinCard,
+  PhotoHistoryCard,
+  type PhotoCheckIn,
+  type SortDirection,
+} from "@/features/photos";
 import { WorkoutBoard } from "@/features/workouts/WorkoutBoard";
 
-interface ExternalFocusRequest {
-  id: string;
-  prompt: string;
-  autoGenerate?: boolean;
-}
+const TOKEN_STORAGE_KEY = "kinetix_token";
 
-export default function KinetixDashboard() {
+export default function DashboardPage() {
   const [token, setToken] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState<string>("");
+  const [statusMessage, setStatusMessage] = useState<string>(
+    "Sign in or enter token",
+  );
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [statusMsg, setStatusMsg] = useState("Connecting...");
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
-  const [focusRequest, setFocusRequest] = useState<ExternalFocusRequest | null>(
-    null,
+  const [checkins, setCheckins] = useState<PhotoCheckIn[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [order, setOrder] = useState<SortDirection>("desc");
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+
+  const [externalFocusRequest, setExternalFocusRequest] = useState<{
+    id: string;
+    prompt: string;
+    autoGenerate?: boolean;
+  } | null>(null);
+
+  const loadHistory = useCallback(
+    async (authToken: string, sortOrder: SortDirection) => {
+      setLoadingHistory(true);
+      try {
+        const data = await fetchPhotoHistory(authToken, sortOrder, 50);
+        setCheckins(data.checkins);
+        setTotalCount(data.total);
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "Failed to load check-in history.",
+        );
+      } finally {
+        setLoadingHistory(false);
+      }
+    },
+    [],
   );
 
-  const refreshProfile = useCallback(async (authToken: string) => {
-    const prof = await api.getProfile(authToken);
-    setProfile(prof);
-  }, []);
-
-  const handlePhotoProcessed = useCallback(async () => {
-    if (token) {
-      await refreshProfile(token);
-    }
-    setHistoryRefreshKey((prev) => prev + 1);
-  }, [refreshProfile, token]);
-
-  const handleApplyWorkoutFocus = useCallback(async (focusPrompt: string) => {
-    const trimmed = focusPrompt.trim();
-    if (!trimmed) {
-      return undefined;
-    }
-    setFocusRequest({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      prompt: trimmed,
-      autoGenerate: true,
-    });
-    return undefined;
-  }, []);
-
-  const handleExternalFocusConsumed = useCallback((requestId: string) => {
-    setFocusRequest((current) => (current?.id === requestId ? null : current));
-  }, []);
+  const refreshProfileAndHistory = useCallback(
+    async (authToken: string, sortOrder: SortDirection) => {
+      try {
+        const [loadedProfile] = await Promise.all([
+          api.getProfile(authToken),
+          loadHistory(authToken, sortOrder),
+        ]);
+        setProfile(loadedProfile);
+        setStatusMessage("Ready");
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to load user workspace.",
+        );
+        setStatusMessage("Auth / API error");
+      }
+    },
+    [loadHistory],
+  );
 
   useEffect(() => {
-    let active = true;
-    async function init() {
-      try {
-        const jwt = await fetchDevToken();
-        if (!active) return;
-        setToken(jwt);
-        setStatusMsg("Connected");
-
-        const prof = await api.getProfile(jwt);
-        if (!active) return;
-        setProfile(prof);
-      } catch (err) {
-        if (!active) return;
-        setErrorMsg(
-          err instanceof Error ? err.message : "Failed to initialize session",
-        );
-        setStatusMsg("Offline");
-      }
+    const stored = window.localStorage.getItem(TOKEN_STORAGE_KEY)?.trim() ?? "";
+    if (stored) {
+      setTokenInput(stored);
+      setToken(stored);
+      void refreshProfileAndHistory(stored, "desc");
     }
-    void init();
-    return () => {
-      active = false;
-    };
-  }, []);
+  }, [refreshProfileAndHistory]);
+
+  const applyAuthenticatedToken = useCallback(
+    (nextToken: string) => {
+      const cleaned = nextToken.trim();
+      setErrorMessage(null);
+
+      if (!cleaned) {
+        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+        setTokenInput("");
+        setToken(null);
+        setProfile(null);
+        setCheckins([]);
+        setTotalCount(0);
+        setStatusMessage("Signed out");
+        return;
+      }
+
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, cleaned);
+      setTokenInput(cleaned);
+      setToken(cleaned);
+      setStatusMessage("Loading workspace...");
+      void refreshProfileAndHistory(cleaned, order);
+    },
+    [order, refreshProfileAndHistory],
+  );
+
+  async function handleApplyToken(e: React.FormEvent) {
+    e.preventDefault();
+    applyAuthenticatedToken(tokenInput);
+  }
+
+  async function handleOrderChange(nextOrder: SortDirection) {
+    setOrder(nextOrder);
+    if (token) {
+      await loadHistory(token, nextOrder);
+    }
+  }
+
+  async function handlePhotoDeleted(deletedPhotoId: string) {
+    setCheckins((prev) => prev.filter((item) => item.id !== deletedPhotoId));
+    setTotalCount((prev) => Math.max(0, prev - 1));
+    if (token) {
+      await refreshProfileAndHistory(token, order);
+    }
+  }
+
+  async function handleApplyWorkoutFocus(
+    focusPrompt: string,
+  ): Promise<DailyWorkout | void> {
+    setExternalFocusRequest({
+      id: `${Date.now()}`,
+      prompt: focusPrompt,
+      autoGenerate: true,
+    });
+  }
 
   return (
-    <main className="min-h-dvh bg-zinc-950 text-zinc-100 px-4 py-5 sm:px-6 md:px-10 md:py-8">
-      <div className="max-w-6xl mx-auto space-y-5 md:space-y-8">
-        <header className="flex flex-col gap-3 border-b border-zinc-800 pb-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-                Kinetix-AI
-              </h1>
-              <p className="text-xs sm:text-sm text-zinc-400">
-                Pose-normalized progress &amp; adaptive daily training
-              </p>
-            </div>
-            <div className="sm:hidden flex items-center gap-1.5 text-[11px] font-mono bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 rounded-full shrink-0">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  token ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
-                }`}
-              />
-              <span>{statusMsg}</span>
-            </div>
-          </div>
-
-          <div className="hidden sm:flex items-center gap-2 text-xs font-mono bg-zinc-900 border border-zinc-800 px-3 py-2 rounded-lg shrink-0">
-            <span
-              className={`h-2.5 w-2.5 rounded-full ${
-                token ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
-              }`}
-            />
-            <span>{statusMsg}</span>
-          </div>
-        </header>
-
-        {errorMsg && (
-          <div
-            role="alert"
-            className="bg-red-950/70 border border-red-800 text-red-200 text-sm p-3.5 rounded-xl"
-          >
-            <span className="font-semibold">Error: </span>
-            {errorMsg}
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 md:gap-8">
-          <PhotoCheckinCard
-            token={token}
-            onStatusChange={setStatusMsg}
-            onError={setErrorMsg}
-            onPhotoProcessed={handlePhotoProcessed}
-            onApplyWorkoutFocus={handleApplyWorkoutFocus}
-          />
-          <ProfileCard
-            token={token}
-            profile={profile}
-            onProfileSaved={setProfile}
-            onStatusChange={setStatusMsg}
-            onError={setErrorMsg}
-          />
+    <main className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-zinc-100">
+            Kinetix AI Coach
+          </h1>
+          <p className="text-xs text-zinc-400">
+            Pose-normalized physique tracking &amp; adaptive daily programming
+          </p>
         </div>
 
-        <PhotoHistoryCard
+        <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-mono text-zinc-300">
+          {statusMessage}
+        </span>
+      </header>
+
+      <GoogleSignInCard
+        signedInEmail={
+          token && profile?.user_id
+            ? `Tenant ${profile.user_id.slice(0, 8)}`
+            : null
+        }
+        onTokenReceived={(appToken) => applyAuthenticatedToken(appToken)}
+        onSignOut={() => applyAuthenticatedToken("")}
+        onStatusChange={setStatusMessage}
+        onError={setErrorMessage}
+      />
+
+      <form
+        onSubmit={(e) => void handleApplyToken(e)}
+        className="flex flex-col sm:flex-row gap-2 bg-zinc-900/70 border border-zinc-800 rounded-2xl p-3.5 sm:p-4"
+      >
+        <input
+          type="password"
+          value={tokenInput}
+          onChange={(e) => setTokenInput(e.target.value)}
+          placeholder="Or paste Bearer token manually (saved to localStorage)"
+          aria-label="Bearer token"
+          className="flex-1 min-h-10 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs sm:text-sm font-mono text-zinc-100"
+        />
+        <button
+          type="submit"
+          className="min-h-10 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 text-xs sm:text-sm font-semibold px-4 py-2 transition cursor-pointer shrink-0"
+        >
+          Use Token
+        </button>
+      </form>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-500/40 bg-red-950/50 px-4 py-3 text-sm text-red-200"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <ProfileCard
           token={token}
-          refreshTrigger={historyRefreshKey}
-          onStatusChange={setStatusMsg}
-          onError={setErrorMsg}
-          onApplyWorkoutFocus={handleApplyWorkoutFocus}
+          profile={profile}
+          onProfileSaved={setProfile}
+          onStatusChange={setStatusMessage}
+          onError={setErrorMessage}
         />
 
-        <WorkoutBoard
+        <PhotoCheckinCard
           token={token}
-          onStatusChange={setStatusMsg}
-          onError={setErrorMsg}
-          externalFocusRequest={focusRequest}
-          onExternalFocusConsumed={handleExternalFocusConsumed}
+          onStatusChange={setStatusMessage}
+          onError={setErrorMessage}
+          onPhotoProcessed={() =>
+            token ? refreshProfileAndHistory(token, order) : Promise.resolve()
+          }
+          onApplyWorkoutFocus={handleApplyWorkoutFocus}
         />
       </div>
+
+      <WorkoutBoard
+        token={token}
+        onStatusChange={setStatusMessage}
+        onError={setErrorMessage}
+        externalFocusRequest={externalFocusRequest}
+        onExternalFocusConsumed={(id) =>
+          setExternalFocusRequest((curr) => (curr?.id === id ? null : curr))
+        }
+      />
+
+      <PhotoHistoryCard
+        token={token}
+        checkins={checkins}
+        totalCount={totalCount}
+        order={order}
+        loading={loadingHistory}
+        onOrderChange={(next) => void handleOrderChange(next)}
+        onRefresh={() =>
+          token ? loadHistory(token, order) : Promise.resolve()
+        }
+        onPhotoDeleted={handlePhotoDeleted}
+      />
     </main>
   );
 }

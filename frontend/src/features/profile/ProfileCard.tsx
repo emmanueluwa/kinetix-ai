@@ -74,7 +74,10 @@ export function ProfileCard({
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
-    if (!token) return;
+    if (!token) {
+      onError("Please login");
+      return;
+    }
 
     setSavingProfile(true);
     onError(null);

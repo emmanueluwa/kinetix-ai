@@ -463,6 +463,35 @@ async def list_photo_history(
     return PhotoHistoryResponse(total=len(entries), checkins=sliced)
 
 
+@router.delete("/photos/{photo_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_photo(
+    photo_id: uuid.UUID,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    storage: Annotated[ObjectStorageService, Depends(get_storage)],
+) -> None:
+    photo = await db.get(PhysiquePhoto, photo_id)
+    if photo is None or photo.user_id != user.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Photo not found.",
+        )
+
+    profile = await db.get(UserProfile, user.user_id)
+    if profile is not None:
+        if profile.baseline_photo_id == photo.id:
+            profile.baseline_photo_id = None
+        if profile.goal_photo_id == photo.id:
+            profile.goal_photo_id = None
+
+    for key in (photo.aligned_storage_key, photo.raw_storage_key):
+        if key:
+            storage.delete_object_best_effort(key)
+
+    await db.delete(photo)
+    await db.commit()
+
+
 @router.post(
     "/workouts/today",
     response_model=DailyWorkoutResponse,

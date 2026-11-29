@@ -168,6 +168,36 @@ export async function uploadPhotoCheckIn(
   return (await res.json()) as PhotoCheckIn;
 }
 
+export async function deletePhoto(
+  token: string,
+  photoId: string,
+): Promise<void> {
+  const headers = buildAuthHeaders(token);
+  const trimmedId = photoId.trim();
+  if (!trimmedId) {
+    throw new Error("Photo ID is required.");
+  }
+
+  const res = await fetch(
+    `${API_BASE}/api/v1/photos/${encodeURIComponent(trimmedId)}`,
+    {
+      method: "DELETE",
+      headers,
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+    },
+  );
+
+  if (res.status === 204 || res.ok) {
+    return;
+  }
+
+  const message = await parseErrorMessage(
+    res,
+    `Failed to delete photo (HTTP ${res.status}).`,
+  );
+  throw new ApiRequestError(message, res.status);
+}
+
 export async function generateWorkoutFromFocus(
   token: string,
   sessionRequest: string,

@@ -181,7 +181,15 @@ export function PhotoCheckinCard({
 
   async function handleProcessPhoto(e: React.FormEvent) {
     e.preventDefault();
-    if (!token || !selectedFile || processingPhoto) {
+    if (processingPhoto) {
+      return;
+    }
+    if (!token) {
+      onError("Please login.");
+      return;
+    }
+    if (!selectedFile) {
+      onError("Choose JPEG, PNG or WebP photo before uploading.");
       return;
     }
 

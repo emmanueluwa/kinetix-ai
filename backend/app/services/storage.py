@@ -84,6 +84,15 @@ class ObjectStorageService:
             ContentType=content_type,
         )
 
+    def delete_object_best_effort(self, object_key: str) -> None:
+        if not object_key:
+            return
+        try:
+            self._client.delete_object(Bucket=self._bucket_name, Key=object_key)
+        except Exception:
+            # Ignore missing objects or transient storage errors during cleanup
+            return
+
     @staticmethod
     def strip_exif_and_encode_webp(
         raw_bytes: bytes, max_dimension: int = 1280
