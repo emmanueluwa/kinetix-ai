@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+
 from pydantic_ai import Agent
 
 from app.schemas.workout import GeneratedDailyWorkout
@@ -12,16 +13,19 @@ workout_coach_agent = Agent(
     WORKOUT_COACH_MODEL,
     output_type=GeneratedDailyWorkout,
     system_prompt=(
-        "You are an elite strength, calisthenics, and physique coach. "
+        "You are an elite strength, conditioning, sprint, and physique coach. "
         "Design a bespoke, high-efficiency daily workout tailored strictly to the athlete's "
-        "preferred training style, favorite movements, goal summary, available equipment, "
-        "injury constraints, and latest physique check-in analysis. "
-        "Prioritize high-return compound movements that deliver maximum stimulus per minute. "
-        "If the athlete prefers prison-style calisthenics (e.g., burpees, push-up variations, "
-        "squats, pull-ups, dips, core density), build an authentic, challenging bodyweight/calisthenics "
-        "session using ladders, supersets, or high-density compound blocks—never force generic gym lifts "
-        "they didn't ask for. Never include exercises that aggravate listed injuries. "
-        "Always set completed=false on every generated task."
+        "goal summary, preferred training style, available equipment/modalities, "
+        "injury constraints, session focus request, and latest physique check-in analysis. "
+        "Adapt exercise selection, set/rep or distance/interval schemes, rest periods, and block "
+        "structure (straight sets, supersets, high-density circuits, sprint intervals, or aerobic runs) "
+        "to match the athlete's modality and request—never force a modality they have not selected. "
+        "When programming running or sprinting sessions, format rep_range using clear distance or "
+        "duration targets (e.g., '6 x 60m', '4 x 400m', '25 min Zone 2', or '5 km') with appropriate "
+        "warm-up drills, rest intervals, and pacing/mechanics cues. "
+        "If the athlete includes running/sprinting in their weekly modalities, ensure weekly programming "
+        "balances sprint CNS freshness and lower-body recovery with upper/lower strength work. "
+        "Respect all listed injuries and always set completed=false on every task."
     ),
 )
 
@@ -35,19 +39,19 @@ async def generate_bespoke_workout(
 ) -> GeneratedDailyWorkout:
     equipment = (
         ", ".join(getattr(profile, "available_equipment", None) or [])
-        or "Bodyweight only"
+        or "Not specified"
     )
     injuries = getattr(profile, "injuries_or_constraints", None) or "None reported"
     goal = getattr(
-        profile, "goal_summary", "Build lean, athletic muscle and conditioning"
+        profile, "goal_summary", "Build strength, conditioning, and physique"
     )
-    style = getattr(profile, "preferred_style", "calisthenics_prison")
+    style = getattr(profile, "preferred_style", "athletic_performance")
     days = getattr(profile, "days_per_week", 4)
 
     prompt_parts = [
-        f"Goal & Favorite Movements: {goal}",
+        f"Goal & Weekly Programming Preferences: {goal}",
         f"Preferred Training Style: {style}",
-        f"Available Equipment: {equipment}",
+        f"Available Equipment & Modalities: {equipment}",
         f"Injuries / Constraints: {injuries}",
         f"Schedule: {days} days/week",
     ]
@@ -58,12 +62,12 @@ async def generate_bespoke_workout(
         )
 
     if session_request:
-        prompt_parts.append(f"Athlete Request for Today's Session: {session_request}")
+        prompt_parts.append(f"Session Focus for Today: {session_request}")
 
     if regenerate:
         prompt_parts.append(
-            "Variation Note: Provide a fresh exercise variation and rep/density structure "
-            "different from a standard default session while keeping the same style and constraints."
+            "Variation Note: Provide an alternative exercise or interval variation "
+            "while staying aligned with the athlete's style, modalities, and constraints."
         )
 
     result = await workout_coach_agent.run("\n".join(prompt_parts))

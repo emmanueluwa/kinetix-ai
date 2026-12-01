@@ -42,6 +42,7 @@ class UserProfile(Base):
     available_equipment: Mapped[list[str]] = mapped_column(JSONB, default=list)
     injuries_or_constraints: Mapped[str | None] = mapped_column(Text, nullable=True)
     days_per_week: Mapped[int] = mapped_column(default=4)
+    saved_workouts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
 
     baseline_photo_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

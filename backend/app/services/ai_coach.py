@@ -122,7 +122,9 @@ class AICoachService:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         self._model = _build_xai_model(self.settings)
-        self._model_settings = ModelSettings(timeout=self.settings.ai_timeout_seconds)
+        self._model_settings = ModelSettings(
+            request_timeout=self.settings.ai_timeout_seconds
+        )
 
         self._assessment_agent = Agent(
             self._model,
@@ -158,13 +160,15 @@ class AICoachService:
             output_type=WorkoutPlanOutput,
             model_settings=self._model_settings,
             system_prompt=(
-                "You are an elite calisthenics, strength, and physique coach. "
+                "You are an elite strength, conditioning, and physique coach. "
                 "Generate a bespoke, high-efficiency daily workout tailored strictly to the "
-                "athlete's training style, favorite movements, goal summary, available equipment, "
-                "injury constraints, physique priorities, and optional session focus request. "
-                "Prioritize high-density compound movements (such as burpees, push-up variations, "
-                "pull-ups, dips, squats, and core density blocks when prison-style calisthenics is "
-                "requested). Respect all injury limits and always set completed=false on new tasks."
+                "athlete's training style, movement preferences, saved workout definitions, "
+                "goal summary, available equipment, injury constraints, physique priorities, "
+                "and optional session focus request. "
+                "Adapt exercise selection, set/rep or distance/interval schemes, and rest periods "
+                "to match the athlete's requested style, equipment, and session focus—never force "
+                "a modality they did not request or do not have available. "
+                "Respect all injury limits and always set completed=false on new tasks."
             ),
         )
 
@@ -212,6 +216,69 @@ class AICoachService:
             "priority_muscle_groups"
         ]
         return payload
+
+    @staticmethod
+    def build_fallback_workout(
+        *,
+        plan_date: date,
+        goal_summary: str,
+        preferred_style: str,
+        available_equipment: list[str],
+        session_request: str | None = None,
+        saved_workouts: list[dict[str, Any]] | None = None,
+    ) -> WorkoutPlanOutput:
+        equipment_label = (
+            ", ".join(available_equipment) if available_equipment else "Bodyweight"
+        )
+        saved_name = ""
+        if saved_workouts and isinstance(saved_workouts[0], dict):
+            saved_name = str(saved_workouts[0].get("name") or "").strip()
+
+        focus_label = (
+            (session_request or "").strip()
+            or saved_name
+            or f"{preferred_style.replace('_', ' ').title()} Session"
+        )[:120]
+
+        return WorkoutPlanOutput(
+            focus_area=focus_label,
+            rationale=(
+                f"Prepared using a fallback template for {plan_date.isoformat()} "
+                f"because the AI coach timed out. Aligned with: {goal_summary}."
+            ),
+            tasks=[
+                WorkoutTaskOutput(
+                    exercise_name="Dynamic Warm-Up & Mobility Flow",
+                    target_muscle="Full Body",
+                    equipment_used="Bodyweight",
+                    sets=2,
+                    rep_range="45s per movement",
+                    rest_seconds=30,
+                    execution_cue="Move smoothly through full range without rushing.",
+                    completed=False,
+                ),
+                WorkoutTaskOutput(
+                    exercise_name=f"Primary Session Block: {focus_label[:60]}",
+                    target_muscle="Primary Focus",
+                    equipment_used=equipment_label,
+                    sets=4,
+                    rep_range="8-12 reps or 40s work",
+                    rest_seconds=60,
+                    execution_cue="Control eccentric tempo and maintain clean form.",
+                    completed=False,
+                ),
+                WorkoutTaskOutput(
+                    exercise_name="Core & Conditioning Finisher",
+                    target_muscle="Core & Conditioning",
+                    equipment_used="Bodyweight",
+                    sets=3,
+                    rep_range="30-45s work / 30s rest",
+                    rest_seconds=30,
+                    execution_cue="Breathe steadily and keep core braced.",
+                    completed=False,
+                ),
+            ],
+        )
 
     @staticmethod
     def normalize_assessment_payload(
@@ -321,6 +388,7 @@ class AICoachService:
         latest_assessment: dict[str, Any] | None,
         session_request: str | None,
         regenerate: bool,
+        saved_workouts: list[dict[str, Any]] | None = None,
     ) -> str:
         assessment_context = "No prior physique assessment logged."
         if latest_assessment is not None:
@@ -337,12 +405,21 @@ class AICoachService:
                 f"Diet Stance: {da['caloric_stance']} | {da['protein_and_macro_priority']}"
             )
 
+        saved_lines: list[str] = []
+        for item in saved_workouts or []:
+            if isinstance(item, dict) and item.get("name"):
+                name = str(item["name"]).strip()
+                desc = str(item.get("description") or "").strip()
+                saved_lines.append(f"- {name}: {desc}" if desc else f"- {name}")
+        saved_workouts_block = "\n".join(saved_lines) if saved_lines else "None"
+
         return (
             f"Target Date: {plan_date.isoformat()}\n"
             f"Goal & Preferences: {goal_summary}\n"
             f"Training Style: {preferred_style} ({days_per_week} days/week)\n"
             f"Available Equipment: {', '.join(available_equipment) or 'Bodyweight only'}\n"
             f"Injuries / Constraints: {injuries_or_constraints or 'None'}\n"
+            f"Saved Workouts Library:\n{saved_workouts_block}\n"
             f"Recent Adherence: {adherence_summary}\n"
             f"Latest Physique Assessment:\n{assessment_context}\n"
             f"Session Focus Request: {session_request or 'None—apply latest assessment directives and style'}\n"

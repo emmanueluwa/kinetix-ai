@@ -74,6 +74,12 @@ def _validate_tenant_raw_object_key(object_key: str, user_id: uuid.UUID) -> str:
     return normalized
 
 
+class SavedWorkoutItem(BaseModel):
+    id: str = Field(..., min_length=1, max_length=100)
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+
+
 class ProfileUpsertRequest(BaseModel):
     goal_summary: str = Field(
         default="Build lean muscle and reduce body fat", max_length=500
@@ -84,6 +90,7 @@ class ProfileUpsertRequest(BaseModel):
     )
     injuries_or_constraints: str | None = Field(default=None, max_length=500)
     days_per_week: int = Field(default=4, ge=1, le=7)
+    saved_workouts: list[SavedWorkoutItem] = Field(default_factory=list)
 
 
 class ProfileResponse(BaseModel):
@@ -93,6 +100,7 @@ class ProfileResponse(BaseModel):
     available_equipment: list[str]
     injuries_or_constraints: str | None
     days_per_week: int
+    saved_workouts: list[SavedWorkoutItem] = Field(default_factory=list)
     baseline_photo_id: uuid.UUID | None
     goal_photo_id: uuid.UUID | None
 
@@ -208,6 +216,24 @@ async def _get_or_create_profile(
     return profile
 
 
+def _normalize_saved_workouts(
+    items: list[SavedWorkoutItem],
+) -> list[dict[str, str]]:
+    normalized: list[dict[str, str]] = []
+    for item in items:
+        clean_name = item.name.strip()
+        if not clean_name:
+            continue
+        normalized.append(
+            {
+                "id": item.id.strip() or str(uuid.uuid4()),
+                "name": clean_name,
+                "description": item.description.strip(),
+            }
+        )
+    return normalized
+
+
 @router.get("/profile", response_model=ProfileResponse)
 async def get_profile(
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
@@ -221,6 +247,7 @@ async def get_profile(
         available_equipment=profile.available_equipment,
         injuries_or_constraints=profile.injuries_or_constraints,
         days_per_week=profile.days_per_week,
+        saved_workouts=profile.saved_workouts or [],
         baseline_photo_id=profile.baseline_photo_id,
         goal_photo_id=profile.goal_photo_id,
     )
@@ -238,6 +265,7 @@ async def upsert_profile(
     profile.available_equipment = body.available_equipment
     profile.injuries_or_constraints = body.injuries_or_constraints
     profile.days_per_week = body.days_per_week
+    profile.saved_workouts = _normalize_saved_workouts(body.saved_workouts)
 
     await db.commit()
     await db.refresh(profile)
@@ -249,6 +277,7 @@ async def upsert_profile(
         available_equipment=profile.available_equipment,
         injuries_or_constraints=profile.injuries_or_constraints,
         days_per_week=profile.days_per_week,
+        saved_workouts=profile.saved_workouts or [],
         baseline_photo_id=profile.baseline_photo_id,
         goal_photo_id=profile.goal_photo_id,
     )
@@ -575,6 +604,7 @@ async def generate_workout_plan(
         latest_assessment=latest_assessment,
         session_request=body.session_request,
         regenerate=body.regenerate,
+        saved_workouts=profile.saved_workouts,
     )
 
     plan_output: WorkoutPlanOutput = await coach.generate_daily_workout(

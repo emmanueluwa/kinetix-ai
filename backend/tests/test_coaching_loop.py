@@ -73,6 +73,8 @@ class _FakeAsyncSession:
             if isinstance(obj, UserProfile):
                 if getattr(obj, "created_at", None) is None:
                     obj.created_at = now
+                if getattr(obj, "saved_workouts", None) is None:
+                    obj.saved_workouts = []
                 obj.updated_at = now
                 self._store.profiles[obj.user_id] = obj
             elif isinstance(obj, PhysiquePhoto):
@@ -438,3 +440,67 @@ async def test_workout_generate_injects_latest_assessment_and_adherence(
     assert "Upper Back, Rear Delts" in prompt_sent
     assert "1/2 tasks completed (50% adherence)" in prompt_sent
     assert "Focus on rows and rear delts." in prompt_sent
+
+
+@pytest.mark.asyncio
+async def test_profile_saved_workouts_persist_and_inject_into_workout_generation(
+    session_factory, fake_storage, fake_normalizer, fake_coach
+):
+    user = AuthenticatedUser(user_id=uuid.uuid4())
+    app = _build_test_app(
+        session_factory, user, fake_storage, fake_normalizer, fake_coach
+    )
+
+    saved_workouts_payload = [
+        {
+            "id": "sw-runs",
+            "name": "Runs & Sprints",
+            "description": "6 x 50m sprint repeats plus 3 km steady aerobic pace",
+        },
+        {
+            "id": "sw-barbell",
+            "name": "Upper Barbell",
+            "description": "Heavy bench press and weighted pull-ups with 2-3 min rest",
+        },
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        put_resp = await client.put(
+            "/api/v1/profile",
+            json={
+                "goal_summary": "Build strength and sprint speed",
+                "preferred_style": "athletic_performance",
+                "available_equipment": ["barbell", "pull-up bar", "running track"],
+                "injuries_or_constraints": None,
+                "days_per_week": 4,
+                "saved_workouts": saved_workouts_payload,
+            },
+        )
+        assert put_resp.status_code == 200
+        assert put_resp.json()["saved_workouts"] == saved_workouts_payload
+
+        get_resp = await client.get("/api/v1/profile")
+        assert get_resp.status_code == 200
+        assert get_resp.json()["saved_workouts"] == saved_workouts_payload
+
+        gen_resp = await client.post(
+            "/api/v1/workouts/generate",
+            json={
+                "regenerate": False,
+                "session_request": "Runs & Sprints — 6 x 50m sprint repeats plus 3 km steady aerobic pace",
+            },
+        )
+        assert gen_resp.status_code == 200
+
+    prompt_sent = fake_coach.generate_daily_workout.call_args.kwargs["coaching_context"]
+    assert "Saved Workouts Library:" in prompt_sent
+    assert (
+        "- Runs & Sprints: 6 x 50m sprint repeats plus 3 km steady aerobic pace"
+        in prompt_sent
+    )
+    assert (
+        "- Upper Barbell: Heavy bench press and weighted pull-ups with 2-3 min rest"
+        in prompt_sent
+    )
