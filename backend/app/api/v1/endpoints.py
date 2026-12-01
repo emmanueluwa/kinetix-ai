@@ -187,6 +187,20 @@ def _serialize_workout_plan(plan: DailyWorkoutPlan) -> DailyWorkoutResponse:
     )
 
 
+def _serialize_profile(profile: UserProfile) -> ProfileResponse:
+    return ProfileResponse(
+        user_id=profile.user_id,
+        goal_summary=profile.goal_summary,
+        preferred_style=profile.preferred_style,
+        available_equipment=profile.available_equipment,
+        injuries_or_constraints=profile.injuries_or_constraints,
+        days_per_week=profile.days_per_week,
+        saved_workouts=profile.saved_workouts or [],
+        baseline_photo_id=profile.baseline_photo_id,
+        goal_photo_id=profile.goal_photo_id,
+    )
+
+
 async def _get_day_plans(
     db: AsyncSession, user_id: uuid.UUID, target_date: date
 ) -> list[DailyWorkoutPlan]:
@@ -270,6 +284,26 @@ async def list_todays_workouts(
 ) -> list[DailyWorkoutResponse]:
     plans = await _get_day_plans(db, user.user_id, date.today())
     return [_serialize_workout_plan(p) for p in plans]
+
+
+@router.delete(
+    "/workouts/{plan_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_workout_plan(
+    plan_id: uuid.UUID,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> None:
+    plan = await db.get(DailyWorkoutPlan, plan_id)
+    if plan is None or plan.user_id != user.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workout plan not found.",
+        )
+
+    await db.delete(plan)
+    await db.commit()
 
 
 @router.post(
@@ -428,17 +462,7 @@ async def get_profile(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ProfileResponse:
     profile = await _get_or_create_profile(db, user.user_id)
-    return ProfileResponse(
-        user_id=profile.user_id,
-        goal_summary=profile.goal_summary,
-        preferred_style=profile.preferred_style,
-        available_equipment=profile.available_equipment,
-        injuries_or_constraints=profile.injuries_or_constraints,
-        days_per_week=profile.days_per_week,
-        saved_workouts=profile.saved_workouts or [],
-        baseline_photo_id=profile.baseline_photo_id,
-        goal_photo_id=profile.goal_photo_id,
-    )
+    return _serialize_profile(profile)
 
 
 @router.put("/profile", response_model=ProfileResponse)
@@ -457,18 +481,46 @@ async def upsert_profile(
 
     await db.commit()
     await db.refresh(profile)
+    return _serialize_profile(profile)
 
-    return ProfileResponse(
-        user_id=profile.user_id,
-        goal_summary=profile.goal_summary,
-        preferred_style=profile.preferred_style,
-        available_equipment=profile.available_equipment,
-        injuries_or_constraints=profile.injuries_or_constraints,
-        days_per_week=profile.days_per_week,
-        saved_workouts=profile.saved_workouts or [],
-        baseline_photo_id=profile.baseline_photo_id,
-        goal_photo_id=profile.goal_photo_id,
+
+@router.delete(
+    "/profile/saved-workouts/{workout_id}",
+    response_model=ProfileResponse,
+)
+async def delete_saved_workout(
+    workout_id: str,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ProfileResponse:
+    target_id = workout_id.strip()
+    if not target_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Saved workout ID is required.",
+        )
+
+    profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
+    current_items = (
+        profile.saved_workouts if isinstance(profile.saved_workouts, list) else []
     )
+    filtered_items = [
+        item
+        for item in current_items
+        if not (isinstance(item, dict) and str(item.get("id", "")).strip() == target_id)
+    ]
+
+    if len(filtered_items) == len(current_items):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Saved workout not found.",
+        )
+
+    profile.saved_workouts = filtered_items
+    flag_modified(profile, "saved_workouts")
+    await db.commit()
+    await db.refresh(profile)
+    return _serialize_profile(profile)
 
 
 @router.post("/photos/presign", response_model=PresignUploadResponse)
