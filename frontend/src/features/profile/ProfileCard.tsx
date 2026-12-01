@@ -56,6 +56,16 @@ export interface ProfileCardProps {
   onError: (msg: string | null) => void;
 }
 
+function extractSavedWorkoutsFromProfile(
+  profile: UserProfile | null,
+): SavedWorkoutPreference[] {
+  if (!profile) return [];
+  return loadSavedWorkouts(
+    profile.user_id,
+    (profile as UserProfile & { saved_workouts?: unknown }).saved_workouts,
+  );
+}
+
 export function ProfileCard({
   token,
   profile,
@@ -64,35 +74,42 @@ export function ProfileCard({
   onStatusChange,
   onError,
 }: ProfileCardProps) {
-  const [goalSummary, setGoalSummary] = useState("");
-  const [preferredStyle, setPreferredStyle] = useState("hypertrophy");
-  const [daysPerWeek, setDaysPerWeek] = useState(4);
-  const [equipmentInput, setEquipmentInput] = useState("");
-  const [injuries, setInjuries] = useState("");
+  const [prevProfile, setPrevProfile] = useState<UserProfile | null>(profile);
+  const [goalSummary, setGoalSummary] = useState(profile?.goal_summary ?? "");
+  const [preferredStyle, setPreferredStyle] = useState(
+    profile?.preferred_style ?? "hypertrophy",
+  );
+  const [daysPerWeek, setDaysPerWeek] = useState(profile?.days_per_week ?? 4);
+  const [equipmentInput, setEquipmentInput] = useState(
+    (profile?.available_equipment ?? []).join(", "),
+  );
+  const [injuries, setInjuries] = useState(
+    profile?.injuries_or_constraints ?? "",
+  );
 
   const [savedWorkouts, setSavedWorkouts] = useState<SavedWorkoutPreference[]>(
-    [],
+    () => extractSavedWorkoutsFromProfile(profile),
   );
   const [newWorkoutName, setNewWorkoutName] = useState("");
   const [newWorkoutDesc, setNewWorkoutDesc] = useState("");
 
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (!profile) return;
-    setGoalSummary(profile.goal_summary ?? "");
-    setPreferredStyle(profile.preferred_style ?? "hypertrophy");
-    setDaysPerWeek(profile.days_per_week ?? 4);
-    setEquipmentInput((profile.available_equipment ?? []).join(", "));
-    setInjuries(profile.injuries_or_constraints ?? "");
+  if (profile !== prevProfile) {
+    setPrevProfile(profile);
+    if (profile) {
+      setGoalSummary(profile.goal_summary ?? "");
+      setPreferredStyle(profile.preferred_style ?? "hypertrophy");
+      setDaysPerWeek(profile.days_per_week ?? 4);
+      setEquipmentInput((profile.available_equipment ?? []).join(", "));
+      setInjuries(profile.injuries_or_constraints ?? "");
+      setSavedWorkouts(extractSavedWorkoutsFromProfile(profile));
+    }
+  }
 
-    const loaded = loadSavedWorkouts(
-      profile.user_id,
-      (profile as UserProfile & { saved_workouts?: unknown }).saved_workouts,
-    );
-    setSavedWorkouts(loaded);
-    onSavedWorkoutsChange?.(loaded);
-  }, [profile, onSavedWorkoutsChange]);
+  useEffect(() => {
+    onSavedWorkoutsChange?.(savedWorkouts);
+  }, [savedWorkouts, onSavedWorkoutsChange]);
 
   function handleAddSavedWorkout() {
     const trimmedName = newWorkoutName.trim();
@@ -109,7 +126,6 @@ export function ProfileCard({
 
     setSavedWorkouts(next);
     persistSavedWorkouts(next, profile?.user_id);
-    onSavedWorkoutsChange?.(next);
     setNewWorkoutName("");
     setNewWorkoutDesc("");
   }
@@ -118,7 +134,6 @@ export function ProfileCard({
     const next = savedWorkouts.filter((item) => item.id !== id);
     setSavedWorkouts(next);
     persistSavedWorkouts(next, profile?.user_id);
-    onSavedWorkoutsChange?.(next);
   }
 
   async function handleSaveProfile(e: React.FormEvent) {

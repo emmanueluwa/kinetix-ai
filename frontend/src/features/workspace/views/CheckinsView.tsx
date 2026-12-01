@@ -1,4 +1,3 @@
-// frontend/src/features/workspace/views/CheckinsView.tsx
 "use client";
 
 import type { DailyWorkout, PhotoAnalysis } from "@/lib/api";
@@ -44,7 +43,7 @@ export function CheckinsView({
         token={token}
         onStatusChange={onStatusChange}
         onError={onError}
-        onPhotoProcessed={onPhotoProcessed}
+        onPhotoProcessed={(analysis) => onPhotoProcessed(analysis ?? null)}
         onApplyWorkoutFocus={onApplyWorkoutFocus}
       />
 

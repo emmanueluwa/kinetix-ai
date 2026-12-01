@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, DailyWorkout } from "@/lib/api";
 import {
   formatSavedWorkoutPrompt,
@@ -79,14 +79,16 @@ export function WorkoutBoard({
   onSessionsChange,
   showFocusInput = true,
 }: WorkoutBoardProps) {
-  const [sessions, setSessions] = useState<DailyWorkout[]>(() =>
+  const [localSessions, setLocalSessions] = useState<DailyWorkout[]>(() =>
     todayWorkouts
       ? sortSessions(todayWorkouts)
       : activeWorkout
         ? [activeWorkout]
         : [],
   );
-  const [workout, setWorkout] = useState<DailyWorkout | null>(activeWorkout);
+  const [localWorkout, setLocalWorkout] = useState<DailyWorkout | null>(
+    activeWorkout,
+  );
   const [selectedWorkoutId, setSelectedWorkoutId] = useState<string | null>(
     null,
   );
@@ -98,37 +100,45 @@ export function WorkoutBoard({
   const [deletingSavedId, setDeletingSavedId] = useState<string | null>(null);
   const [togglingTaskIdx, setTogglingTaskIdx] = useState<number | null>(null);
 
-  useEffect(() => {
+  const sessions = useMemo(() => {
+    if (todayWorkouts) {
+      return sortSessions(todayWorkouts);
+    }
+    if (activeWorkout) {
+      return mergeSessionIntoList(localSessions, activeWorkout);
+    }
+    return localSessions;
+  }, [todayWorkouts, activeWorkout, localSessions]);
+
+  const workout = useMemo(() => {
     if (todayWorkouts) {
       const sorted = sortSessions(todayWorkouts);
-      setSessions(sorted);
-      if (sorted.length === 0) {
-        setWorkout(null);
-        return;
-      }
+      if (sorted.length === 0) return null;
       if (activeWorkout) {
         const activeKey = getWorkoutKey(activeWorkout);
         const stillExists = sorted.some(
           (item) => getWorkoutKey(item) === activeKey,
         );
-        setWorkout(stillExists ? activeWorkout : sorted[sorted.length - 1]);
-      } else {
-        const currentKey = getWorkoutKey(workout);
-        const match =
-          (currentKey
-            ? sorted.find((item) => getWorkoutKey(item) === currentKey)
-            : undefined) ?? sorted[sorted.length - 1];
-        setWorkout(match);
+        if (stillExists) return activeWorkout;
       }
-      return;
+      const currentKey = getWorkoutKey(localWorkout);
+      return (
+        (currentKey
+          ? sorted.find((item) => getWorkoutKey(item) === currentKey)
+          : undefined) ?? sorted[sorted.length - 1]
+      );
     }
+    return activeWorkout ?? localWorkout;
+  }, [todayWorkouts, activeWorkout, localWorkout]);
 
-    if (activeWorkout) {
-      setWorkout(activeWorkout);
-      setSessions((prev) => mergeSessionIntoList(prev, activeWorkout));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [todayWorkouts, activeWorkout]);
+  const onSessionsChangeRef = useRef(onSessionsChange);
+  const onWorkoutChangeRef = useRef(onWorkoutChange);
+  const onExternalFocusConsumedRef = useRef(onExternalFocusConsumed);
+  useEffect(() => {
+    onSessionsChangeRef.current = onSessionsChange;
+    onWorkoutChangeRef.current = onWorkoutChange;
+    onExternalFocusConsumedRef.current = onExternalFocusConsumed;
+  }, [onSessionsChange, onWorkoutChange, onExternalFocusConsumed]);
 
   useEffect(() => {
     if (!token || todayWorkouts) return;
@@ -144,10 +154,10 @@ export function WorkoutBoard({
             ? sorted.find((p) => getWorkoutKey(p) === currentKey)
             : undefined) ?? sorted[sorted.length - 1];
 
-        setSessions(sorted);
-        setWorkout(selected);
-        onSessionsChange?.(sorted);
-        onWorkoutChange?.(selected);
+        setLocalSessions(sorted);
+        setLocalWorkout(selected);
+        onSessionsChangeRef.current?.(sorted);
+        onWorkoutChangeRef.current?.(selected);
       })
       .catch(() => {
         // Non-blocking initial load; user can still start/generate a session
@@ -155,8 +165,7 @@ export function WorkoutBoard({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, todayWorkouts]);
+  }, [token, todayWorkouts, workout]);
 
   const runWorkoutGeneration = async (
     regenerate: boolean,
@@ -189,10 +198,10 @@ export function WorkoutBoard({
         newSession,
       );
       const nextSessions = mergeSessionIntoList(sessions, plan);
-      setWorkout(plan);
-      setSessions(nextSessions);
-      onSessionsChange?.(nextSessions);
-      onWorkoutChange?.(plan);
+      setLocalWorkout(plan);
+      setLocalSessions(nextSessions);
+      onSessionsChangeRef.current?.(nextSessions);
+      onWorkoutChangeRef.current?.(plan);
       onStatusChange(
         plan.session_number
           ? `Session ${plan.session_number} ready`
@@ -206,26 +215,41 @@ export function WorkoutBoard({
     }
   };
 
+  const runWorkoutGenerationRef = useRef(runWorkoutGeneration);
+  useEffect(() => {
+    runWorkoutGenerationRef.current = runWorkoutGeneration;
+  });
+
+  const [prevFocusRequestId, setPrevFocusRequestId] = useState<string | null>(
+    null,
+  );
+  if (externalFocusRequest && externalFocusRequest.id !== prevFocusRequestId) {
+    setPrevFocusRequestId(externalFocusRequest.id);
+    const nextPrompt = externalFocusRequest.prompt.trim();
+    if (nextPrompt && token) {
+      setSelectedWorkoutId(null);
+      setSessionFocus(nextPrompt);
+    }
+  }
+
   useEffect(() => {
     if (!externalFocusRequest || !token) return;
 
     const nextPrompt = externalFocusRequest.prompt.trim();
     if (!nextPrompt) {
-      onExternalFocusConsumed?.(externalFocusRequest.id);
+      onExternalFocusConsumedRef.current?.(externalFocusRequest.id);
       return;
     }
 
-    setSelectedWorkoutId(null);
-    setSessionFocus(nextPrompt);
-
     if (externalFocusRequest.autoGenerate) {
-      void runWorkoutGeneration(true, nextPrompt, false).finally(() => {
-        onExternalFocusConsumed?.(externalFocusRequest.id);
-      });
+      void runWorkoutGenerationRef
+        .current(true, nextPrompt, false)
+        .finally(() => {
+          onExternalFocusConsumedRef.current?.(externalFocusRequest.id);
+        });
     } else {
-      onExternalFocusConsumed?.(externalFocusRequest.id);
+      onExternalFocusConsumedRef.current?.(externalFocusRequest.id);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalFocusRequest, token]);
 
   async function handleGenerateWorkout(
@@ -236,8 +260,8 @@ export function WorkoutBoard({
   }
 
   function handleSelectSession(session: DailyWorkout) {
-    setWorkout(session);
-    onWorkoutChange?.(session);
+    setLocalWorkout(session);
+    onWorkoutChangeRef.current?.(session);
     onStatusChange(`Viewing Session ${session.session_number ?? 1}`);
   }
 
@@ -260,10 +284,10 @@ export function WorkoutBoard({
       );
       const nextActive =
         remaining.length > 0 ? remaining[remaining.length - 1] : null;
-      setSessions(remaining);
-      setWorkout(nextActive);
-      onSessionsChange?.(remaining);
-      onWorkoutChange?.(nextActive);
+      setLocalSessions(remaining);
+      setLocalWorkout(nextActive);
+      onSessionsChangeRef.current?.(remaining);
+      onWorkoutChangeRef.current?.(nextActive);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to remove session.");
     } finally {
@@ -336,10 +360,10 @@ export function WorkoutBoard({
       optimisticWorkout,
     );
 
-    setWorkout(optimisticWorkout);
-    setSessions(optimisticSessions);
-    onSessionsChange?.(optimisticSessions);
-    onWorkoutChange?.(optimisticWorkout);
+    setLocalWorkout(optimisticWorkout);
+    setLocalSessions(optimisticSessions);
+    onSessionsChangeRef.current?.(optimisticSessions);
+    onWorkoutChangeRef.current?.(optimisticWorkout);
 
     setTogglingTaskIdx(taskIndex);
     onError(null);
@@ -351,16 +375,16 @@ export function WorkoutBoard({
         nextCompleted,
       );
       const nextSessions = mergeSessionIntoList(sessions, updated);
-      setWorkout(updated);
-      setSessions(nextSessions);
-      onSessionsChange?.(nextSessions);
-      onWorkoutChange?.(updated);
+      setLocalWorkout(updated);
+      setLocalSessions(nextSessions);
+      onSessionsChangeRef.current?.(nextSessions);
+      onWorkoutChangeRef.current?.(updated);
       onStatusChange(nextCompleted ? "Exercise completed" : "Exercise updated");
     } catch (err) {
-      setWorkout(previousWorkout);
-      setSessions(previousSessions);
-      onSessionsChange?.(previousSessions);
-      onWorkoutChange?.(previousWorkout);
+      setLocalWorkout(previousWorkout);
+      setLocalSessions(previousSessions);
+      onSessionsChangeRef.current?.(previousSessions);
+      onWorkoutChangeRef.current?.(previousWorkout);
       onError(err instanceof Error ? err.message : "Failed to update task");
     } finally {
       setTogglingTaskIdx(null);

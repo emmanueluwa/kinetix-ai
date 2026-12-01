@@ -45,9 +45,24 @@ function upsertDailySessionList(
   );
 }
 
+function getInitialStoredSession(): {
+  token: string | null;
+  email: string | null;
+} {
+  if (typeof window === "undefined") {
+    return { token: null, email: null };
+  }
+  const { token, email } = readStoredSession();
+  return { token: token || null, email: email || null };
+}
+
 export function useKinetixWorkspace() {
-  const [token, setToken] = useState<string | null>(null);
-  const [signedInEmail, setSignedInEmail] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(
+    () => getInitialStoredSession().token,
+  );
+  const [signedInEmail, setSignedInEmail] = useState<string | null>(
+    () => getInitialStoredSession().email,
+  );
   const [statusMessage, setStatusMessage] = useState<string>("Ready");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -72,6 +87,7 @@ export function useKinetixWorkspace() {
   } | null>(null);
 
   const hasVerifiedSessionRef = useRef<boolean>(false);
+  const didInitialHydrateRef = useRef<boolean>(false);
 
   const clearWorkspaceState = useCallback(
     (nextStatus: string, nextError: string | null = null) => {
@@ -188,13 +204,20 @@ export function useKinetixWorkspace() {
   );
 
   useEffect(() => {
-    const { token: storedToken, email: storedEmail } = readStoredSession();
-    if (storedToken) {
-      setToken(storedToken);
-      setSignedInEmail(storedEmail);
-      void refreshProfileAndHistory(storedToken, "desc");
-    }
-  }, [refreshProfileAndHistory]);
+    if (didInitialHydrateRef.current) return;
+    didInitialHydrateRef.current = true;
+    if (!token) return;
+
+    let cancelled = false;
+    void (async () => {
+      if (cancelled) return;
+      await refreshProfileAndHistory(token, "desc");
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshProfileAndHistory, token]);
 
   const applyAuthenticatedToken = useCallback(
     (nextToken: string, email: string | null = null) => {
