@@ -166,6 +166,145 @@ class TaskCompletionRequest(BaseModel):
     completed: bool
 
 
+class ActivateSavedWorkoutRequest(BaseModel):
+    saved_workout_id: str | None = Field(default=None, max_length=120)
+    name: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+
+
+def _build_tasks_from_saved_workout(
+    name: str,
+    description: str,
+    equipment: list[str],
+) -> list[dict[str, Any]]:
+    equip_label = ", ".join(equipment) if equipment else "As prescribed"
+    lines = [
+        line.strip(" -•\t")
+        for line in (description or "").splitlines()
+        if line.strip(" -•\t")
+    ]
+
+    # If the user wrote multi-line notes/steps, make each line a checkable task.
+    if len(lines) > 1:
+        return [
+            {
+                "exercise_name": line[:120],
+                "target_muscle": name[:80],
+                "equipment_used": equip_label,
+                "sets": 1,
+                "rep_range": "As planned",
+                "rest_seconds": 60,
+                "execution_cue": "Complete according to your saved template.",
+                "completed": False,
+            }
+            for line in lines
+        ]
+
+    return [
+        {
+            "exercise_name": name[:120],
+            "target_muscle": name[:80],
+            "equipment_used": equip_label,
+            "sets": 1,
+            "rep_range": "Full session",
+            "rest_seconds": 0,
+            "execution_cue": (
+                description.strip()[:300]
+                if description and description.strip()
+                else "Follow your saved workout routine."
+            ),
+            "completed": False,
+        }
+    ]
+
+
+@router.post(
+    "/workouts/from-saved",
+    response_model=DailyWorkoutResponse,
+)
+async def activate_saved_workout(
+    body: ActivateSavedWorkoutRequest,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> DailyWorkoutResponse:
+    today = date.today()
+    profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
+    saved_list = profile.saved_workouts or []
+
+    matched: dict[str, Any] | None = None
+    if body.saved_workout_id:
+        matched = next(
+            (
+                item
+                for item in saved_list
+                if isinstance(item, dict) and item.get("id") == body.saved_workout_id
+            ),
+            None,
+        )
+
+    workout_name = (body.name or "").strip() or (
+        str(matched.get("name")).strip() if matched else ""
+    )
+    if not workout_name:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Saved workout not found.",
+        )
+
+    workout_description = (
+        body.description.strip()
+        if body.description is not None
+        else (str(matched.get("description") or "").strip() if matched else "")
+    )
+
+    serialized_tasks = _build_tasks_from_saved_workout(
+        name=workout_name,
+        description=workout_description,
+        equipment=profile.available_equipment or [],
+    )
+    rationale = (
+        workout_description
+        or f"Loaded directly from your saved workout '{workout_name}' without AI regeneration."
+    )
+
+    existing_stmt = select(DailyWorkoutPlan).where(
+        DailyWorkoutPlan.user_id == user.user_id,
+        DailyWorkoutPlan.plan_date == today,
+    )
+    existing_plan = (await db.execute(existing_stmt)).scalar_one_or_none()
+
+    if existing_plan is not None:
+        existing_plan.focus_area = workout_name[:120]
+        existing_plan.rationale = rationale
+        existing_plan.tasks = serialized_tasks
+        existing_plan.completed = False
+        flag_modified(existing_plan, "tasks")
+        await db.commit()
+        await db.refresh(existing_plan)
+        plan = existing_plan
+    else:
+        plan = DailyWorkoutPlan(
+            user_id=user.user_id,
+            plan_date=today,
+            focus_area=workout_name[:120],
+            rationale=rationale,
+            tasks=serialized_tasks,
+            completed=False,
+        )
+        db.add(plan)
+        await db.commit()
+        await db.refresh(plan)
+
+    return DailyWorkoutResponse(
+        plan_id=plan.id,
+        plan_date=plan.plan_date,
+        focus_area=plan.focus_area,
+        rationale=plan.rationale,
+        tasks=plan.tasks,
+        completed=plan.completed,
+    )
+
+
 async def _compute_adherence_summary(db: AsyncSession, user_id: uuid.UUID) -> str:
     cutoff = date.today() - timedelta(days=14)
     stmt = (
@@ -607,9 +746,22 @@ async def generate_workout_plan(
         saved_workouts=profile.saved_workouts,
     )
 
-    plan_output: WorkoutPlanOutput = await coach.generate_daily_workout(
-        coaching_context=coaching_context
-    )
+    try:
+
+        plan_output: WorkoutPlanOutput = await coach.generate_daily_workout(
+            coaching_context=coaching_context
+        )
+
+    except Exception:
+        plan_output = coach.build_fallback_workout(
+            plan_date=today,
+            goal_summary=profile.goal_summary,
+            preferred_style=profile.preferred_style,
+            available_equipment=profile.available_equipment,
+            session_request=body.session_request,
+            saved_workouts=profile.saved_workouts,
+        )
+
     serialized_tasks = [
         {**task.model_dump(), "completed": False} for task in plan_output.tasks
     ]
