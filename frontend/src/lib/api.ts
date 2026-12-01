@@ -1,4 +1,12 @@
+import { notifyUnauthorized } from "./authSession";
+
 export type PhotoRole = "baseline" | "progress" | "goal";
+
+export interface SavedWorkoutItem {
+  id: string;
+  name: string;
+  description: string;
+}
 
 export interface UserProfile {
   user_id: string;
@@ -7,6 +15,7 @@ export interface UserProfile {
   available_equipment: string[];
   injuries_or_constraints: string | null;
   days_per_week: number;
+  saved_workouts?: SavedWorkoutItem[];
   baseline_photo_id: string | null;
   goal_photo_id: string | null;
 }
@@ -17,6 +26,7 @@ export interface SaveProfileInput {
   available_equipment: string[];
   injuries_or_constraints: string | null;
   days_per_week: number;
+  saved_workouts?: SavedWorkoutItem[];
 }
 
 export interface PhotoAnalysis {
@@ -75,10 +85,18 @@ export interface DailyWorkout {
   id?: string;
   plan_id?: string;
   plan_date: string;
+  session_number?: number;
   focus_area: string;
   rationale: string;
   tasks: WorkoutTask[];
   completed: boolean;
+}
+
+export class UnauthorizedError extends Error {
+  constructor(message = "Invalid or expired authentication token.") {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
 }
 
 const RAW_API_BASE =
@@ -87,11 +105,16 @@ const RAW_API_BASE =
   "http://localhost:8000";
 const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, "");
 
+const DEFAULT_TIMEOUT_MS = 15_000;
+
 async function parseErrorDetail(response: Response): Promise<string> {
   try {
     const data = await response.json();
-    if (typeof data?.detail === "string") {
-      return data.detail;
+    if (typeof data?.detail === "string" && data.detail.trim()) {
+      return data.detail.trim();
+    }
+    if (typeof data?.message === "string" && data.message.trim()) {
+      return data.message.trim();
     }
   } catch {
     // Non-JSON error body
@@ -113,16 +136,11 @@ export async function issueDevToken(userId?: string): Promise<string> {
 }
 
 export async function getProfile(token: string): Promise<UserProfile | null> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/profile`, {
+  const response = await authedFetch("/api/v1/profile", token, {
     method: "GET",
-    headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
   });
   if (response.status === 404) {
     return null;
-  }
-  if (!response.ok) {
-    throw new Error(await parseErrorDetail(response));
   }
   return response.json() as Promise<UserProfile>;
 }
@@ -131,17 +149,26 @@ export async function saveProfile(
   token: string,
   payload: SaveProfileInput,
 ): Promise<UserProfile> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/profile`, {
+  const response = await authedFetch("/api/v1/profile", token, {
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
     body: JSON.stringify(payload),
   });
-  if (!response.ok) {
-    throw new Error(await parseErrorDetail(response));
+  return response.json() as Promise<UserProfile>;
+}
+
+export async function deleteSavedWorkout(
+  token: string,
+  workoutId: string,
+): Promise<UserProfile> {
+  const trimmedId = workoutId.trim();
+  if (!trimmedId) {
+    throw new Error("Saved workout ID is required.");
   }
+  const response = await authedFetch(
+    `/api/v1/profile/saved-workouts/${encodeURIComponent(trimmedId)}`,
+    token,
+    { method: "DELETE" },
+  );
   return response.json() as Promise<UserProfile>;
 }
 
@@ -149,57 +176,83 @@ export async function presignPhoto(
   token: string,
   contentType: string,
 ): Promise<PresignedPhotoResponse> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/photos/presign`, {
+  const response = await authedFetch("/api/v1/photos/presign", token, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
     body: JSON.stringify({ content_type: contentType }),
   });
-  if (!response.ok) {
-    throw new Error(await parseErrorDetail(response));
-  }
   return response.json() as Promise<PresignedPhotoResponse>;
 }
 
 export async function processPhoto(
   token: string,
   payload: ProcessPhotoInput,
+  timeoutMs = 60_000,
 ): Promise<PhotoAnalysis> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/photos/process`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
+  const response = await authedFetch(
+    "/api/v1/photos/process",
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    throw new Error(await parseErrorDetail(response));
-  }
+    timeoutMs,
+  );
   return response.json() as Promise<PhotoAnalysis>;
+}
+
+type PhotoOrderParam = "asc" | "desc";
+
+export interface FetchPhotoHistoryOptions {
+  order?: PhotoOrderParam;
+  limit?: number;
+}
+
+function normalizeSortOrder(
+  raw: unknown,
+  fallback: PhotoOrderParam = "asc",
+): PhotoOrderParam {
+  if (raw === "asc" || raw === "desc") {
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const lower = raw.trim().toLowerCase();
+    if (lower === "asc" || lower === "desc") {
+      return lower;
+    }
+  }
+  return fallback;
 }
 
 export async function fetchPhotoHistory(
   token: string,
-  options: { order?: "asc" | "desc"; limit?: number } = {},
+  orderOrOptions: PhotoOrderParam | FetchPhotoHistoryOptions = {},
+  limitArg?: number,
 ): Promise<PhotoHistoryResponse> {
+  const isObjectParam =
+    typeof orderOrOptions === "object" && orderOrOptions !== null;
+
+  const resolvedOrder = isObjectParam
+    ? normalizeSortOrder(orderOrOptions.order, "desc")
+    : normalizeSortOrder(orderOrOptions, "asc");
+
+  const resolvedLimit = isObjectParam ? orderOrOptions.limit : limitArg;
+
   const params = new URLSearchParams();
-  if (options.order) params.set("order", options.order);
-  if (options.limit) params.set("limit", String(options.limit));
+  params.set("order", resolvedOrder);
+  if (
+    typeof resolvedLimit === "number" &&
+    Number.isFinite(resolvedLimit) &&
+    resolvedLimit > 0
+  ) {
+    params.set("limit", String(Math.trunc(resolvedLimit)));
+  }
 
   const query = params.toString();
-  const url = `${API_BASE_URL}/api/v1/photos${query ? `?${query}` : ""}`;
-
-  const response = await fetch(url, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
-  });
-  if (!response.ok) {
-    throw new Error(await parseErrorDetail(response));
-  }
+  const response = await authedFetch(
+    `/api/v1/photos${query ? `?${query}` : ""}`,
+    token,
+    { method: "GET" },
+  );
   return response.json() as Promise<PhotoHistoryResponse>;
 }
 
@@ -207,38 +260,59 @@ export async function deletePhoto(
   photoId: string,
   token: string,
 ): Promise<void> {
-  const response = await fetch(
-    `${API_BASE_URL}/api/v1/photos/${encodeURIComponent(photoId)}`,
+  const trimmedId = photoId.trim();
+  if (!trimmedId) {
+    throw new Error("Photo ID is required.");
+  }
+  await authedFetch(`/api/v1/photos/${encodeURIComponent(trimmedId)}`, token, {
+    method: "DELETE",
+  });
+}
+
+export async function getTodayWorkouts(token: string): Promise<DailyWorkout[]> {
+  const response = await authedFetch("/api/v1/workouts/today", token, {
+    method: "GET",
+  });
+  return response.json() as Promise<DailyWorkout[]>;
+}
+
+export async function deleteWorkout(
+  token: string,
+  planId: string,
+): Promise<void> {
+  const trimmedId = planId.trim();
+  if (!trimmedId) {
+    throw new Error("Workout plan ID is required.");
+  }
+  await authedFetch(
+    `/api/v1/workouts/${encodeURIComponent(trimmedId)}`,
+    token,
     {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
     },
   );
-  if (response.status === 204 || response.ok) {
-    return;
-  }
-  throw new Error(await parseErrorDetail(response));
 }
 
 export async function generateWorkout(
   token: string,
   regenerate = false,
   sessionRequest?: string | null,
+  timeoutMs = 60_000,
+  newSession = false,
 ): Promise<DailyWorkout> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/workouts/generate`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
+  const response = await authedFetch(
+    "/api/v1/workouts/generate",
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        regenerate,
+        new_session: newSession,
+        session_request: sessionRequest ?? null,
+      }),
     },
-    body: JSON.stringify({
-      regenerate,
-      session_request: sessionRequest ?? null,
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(await parseErrorDetail(response));
-  }
+    timeoutMs,
+  );
   return response.json() as Promise<DailyWorkout>;
 }
 
@@ -248,20 +322,121 @@ export async function patchWorkoutTask(
   taskIndex: number,
   completed: boolean,
 ): Promise<DailyWorkout> {
-  const response = await fetch(
-    `${API_BASE_URL}/api/v1/workouts/${encodeURIComponent(planId)}/tasks/${taskIndex}`,
+  const response = await authedFetch(
+    `/api/v1/workouts/${encodeURIComponent(planId)}/tasks/${taskIndex}`,
+    token,
     {
       method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
       body: JSON.stringify({ completed }),
     },
   );
-  if (!response.ok) {
-    throw new Error(await parseErrorDetail(response));
+  return response.json() as Promise<DailyWorkout>;
+}
+
+function toUserFriendlyNetworkError(err: unknown): Error {
+  if (err instanceof UnauthorizedError) {
+    return err;
   }
+  if (err instanceof DOMException && err.name === "TimeoutError") {
+    return new Error(
+      "Generating your workout took longer than expected. Please try again.",
+    );
+  }
+  if (err instanceof TypeError) {
+    return new Error(
+      "Unable to reach the server right now. Check your connection and try again.",
+    );
+  }
+  if (
+    err instanceof Error &&
+    err.message.toLowerCase().includes("networkerror")
+  ) {
+    return new Error(
+      "Unable to reach the server right now. Check your connection and try again.",
+    );
+  }
+  return err instanceof Error
+    ? err
+    : new Error("Something went wrong while contacting the server.");
+}
+
+async function handleFailedResponse(response: Response): Promise<never> {
+  const detail = await parseErrorDetail(response);
+  if (response.status === 401) {
+    notifyUnauthorized(detail);
+    throw new UnauthorizedError(detail);
+  }
+  if (response.status >= 500) {
+    throw new Error(
+      "The workout coach is busy right now. Please try again in a moment.",
+    );
+  }
+  throw new Error(detail);
+}
+
+async function authedFetch(
+  path: string,
+  token: string,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<Response> {
+  const trimmedToken = token.trim();
+  if (!trimmedToken) {
+    notifyUnauthorized("Missing authentication token.");
+    throw new UnauthorizedError("Missing authentication token.");
+  }
+
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${trimmedToken}`);
+  if (
+    init.body &&
+    !(init.body instanceof FormData) &&
+    !headers.has("Content-Type")
+  ) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers,
+      cache: "no-store",
+      signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    throw toUserFriendlyNetworkError(err);
+  }
+
+  if (!response.ok) {
+    await handleFailedResponse(response);
+  }
+  return response;
+}
+
+export interface ActivateSavedWorkoutInput {
+  saved_workout_id?: string | null;
+  name?: string | null;
+  description?: string | null;
+  new_session?: boolean;
+}
+
+async function activateSavedWorkout(
+  token: string,
+  payload: ActivateSavedWorkoutInput,
+): Promise<DailyWorkout> {
+  const response = await authedFetch(
+    "/api/v1/workouts/from-saved",
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        new_session: true,
+        ...payload,
+      }),
+    },
+    15_000,
+  );
   return response.json() as Promise<DailyWorkout>;
 }
 
@@ -269,10 +444,15 @@ export const api = {
   issueDevToken,
   getProfile,
   saveProfile,
+  deleteSavedWorkout,
   presignPhoto,
   processPhoto,
   fetchPhotoHistory,
   deletePhoto,
+  getTodayWorkouts,
+  deleteWorkout,
   generateWorkout,
   patchWorkoutTask,
+  authedFetch,
+  activateSavedWorkout,
 };

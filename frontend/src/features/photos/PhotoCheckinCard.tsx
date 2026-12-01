@@ -37,7 +37,7 @@ const VERDICT_LABELS: Record<CoachingVerdict, string> = {
   deload_recover: "Deload & Recover",
 };
 
-function extractStructuredAssessment(
+export function extractStructuredAssessment(
   raw: Record<string, unknown> | null,
 ): PhysiqueAssessment | null {
   if (!raw || typeof raw !== "object") {
@@ -157,7 +157,7 @@ export interface PhotoCheckinCardProps {
   token: string | null;
   onStatusChange: (msg: string) => void;
   onError: (msg: string | null) => void;
-  onPhotoProcessed: () => Promise<void> | void;
+  onPhotoProcessed: (analysis?: PhotoAnalysis) => Promise<void> | void;
   onApplyWorkoutFocus?: (focusPrompt: string) => Promise<DailyWorkout | void>;
 }
 
@@ -170,7 +170,7 @@ export function PhotoCheckinCard({
 }: PhotoCheckinCardProps) {
   const titleId = useId();
   const [photoRole, setPhotoRole] = useState<"baseline" | "goal" | "progress">(
-    "baseline",
+    "progress",
   );
   const [weightKg, setWeightKg] = useState("");
   const [userNotes, setUserNotes] = useState("");
@@ -181,15 +181,14 @@ export function PhotoCheckinCard({
 
   async function handleProcessPhoto(e: React.FormEvent) {
     e.preventDefault();
-    if (processingPhoto) {
-      return;
-    }
+    if (processingPhoto) return;
+
     if (!token) {
-      onError("Please login.");
+      onError("Sign in first before uploading a check-in photo.");
       return;
     }
     if (!selectedFile) {
-      onError("Choose JPEG, PNG or WebP photo before uploading.");
+      onError("Select a JPEG, PNG, or WebP photo to continue.");
       return;
     }
 
@@ -214,7 +213,7 @@ export function PhotoCheckinCard({
       });
       if (!uploadRes.ok) {
         throw new Error(
-          `Upload failed (${uploadRes.status}). Check R2 CORS and credentials.`,
+          `Upload failed (${uploadRes.status}). Verify storage CORS and credentials.`,
         );
       }
 
@@ -235,31 +234,29 @@ export function PhotoCheckinCard({
       });
 
       setPhotoResult(analysis);
-      await onPhotoProcessed();
-      onStatusChange("Photo ready");
+      await onPhotoProcessed(analysis);
+      onStatusChange("Check-in analyzed");
     } catch (err) {
       onError(err instanceof Error ? err.message : "Photo processing failed");
-      onStatusChange("Photo error");
+      onStatusChange("Check-in error");
     } finally {
       setProcessingPhoto(false);
     }
   }
 
   async function handleApplyFocus(focusPrompt: string) {
-    if (!onApplyWorkoutFocus || applyingWorkout) {
-      return;
-    }
+    if (!onApplyWorkoutFocus || applyingWorkout) return;
 
     setApplyingWorkout(true);
     onError(null);
-    onStatusChange("Applying check-in focus to next workout...");
+    onStatusChange("Applying focus to workout...");
 
     try {
       const updated = await onApplyWorkoutFocus(focusPrompt);
       onStatusChange(
         updated?.focus_area
           ? `Workout updated: ${updated.focus_area}`
-          : "Next workout updated from check-in",
+          : "Workout focus updated",
       );
     } catch (err) {
       onError(
@@ -282,25 +279,33 @@ export function PhotoCheckinCard({
   return (
     <section
       aria-labelledby={titleId}
-      className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-4 sm:p-6 space-y-4"
+      className="rounded-3xl border border-zinc-800/80 bg-zinc-900/50 p-6 sm:p-8 space-y-6"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h2 id={titleId} className="text-base sm:text-lg font-semibold">
-          Check-In Photo &amp; Pose
-        </h2>
-        <span className="text-[11px] font-mono text-zinc-400">
-          MediaPipe + R2
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h2
+            id={titleId}
+            className="text-lg sm:text-xl font-semibold tracking-tight text-zinc-100"
+          >
+            New Physique Check-In
+          </h2>
+          <p className="text-sm text-zinc-400 mt-0.5">
+            Pose alignment, proportion ratios, and coaching adjustments.
+          </p>
+        </div>
+        <span className="rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 text-xs font-mono text-zinc-400">
+          Pose + Vision
         </span>
       </div>
 
-      <form onSubmit={handleProcessPhoto} className="space-y-3.5 text-sm">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <form onSubmit={(e) => void handleProcessPhoto(e)} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label
               htmlFor="checkin-photo-role"
-              className="block text-xs text-zinc-400 mb-1"
+              className="block text-xs font-medium text-zinc-400 mb-1.5"
             >
-              Photo Type
+              Check-In Type
             </label>
             <select
               id="checkin-photo-role"
@@ -308,19 +313,20 @@ export function PhotoCheckinCard({
               onChange={(e) =>
                 setPhotoRole(e.target.value as "baseline" | "goal" | "progress")
               }
-              className="w-full min-h-11 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm"
+              className="w-full min-h-11 rounded-2xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-zinc-600 focus:outline-none"
             >
+              <option value="progress">Progress Check-In</option>
               <option value="baseline">Baseline</option>
               <option value="goal">Goal Reference</option>
-              <option value="progress">Progress Check-In</option>
             </select>
           </div>
+
           <div>
             <label
               htmlFor="checkin-weight-kg"
-              className="block text-xs text-zinc-400 mb-1"
+              className="block text-xs font-medium text-zinc-400 mb-1.5"
             >
-              Weight (kg)
+              Body Weight (kg)
             </label>
             <input
               id="checkin-weight-kg"
@@ -330,7 +336,7 @@ export function PhotoCheckinCard({
               value={weightKg}
               onChange={(e) => setWeightKg(e.target.value)}
               placeholder="78.5"
-              className="w-full min-h-11 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm"
+              className="w-full min-h-11 rounded-2xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
             />
           </div>
         </div>
@@ -338,33 +344,33 @@ export function PhotoCheckinCard({
         <div>
           <label
             htmlFor="checkin-notes"
-            className="block text-xs text-zinc-400 mb-1"
+            className="block text-xs font-medium text-zinc-400 mb-1.5"
           >
-            Notes (optional)
+            Notes
           </label>
           <input
             id="checkin-notes"
             type="text"
             value={userNotes}
             onChange={(e) => setUserNotes(e.target.value)}
-            placeholder="Morning check-in, lighting notes"
-            className="w-full min-h-11 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm"
+            placeholder="Fasted morning lighting, relaxed stance"
+            className="w-full min-h-11 rounded-2xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
           />
         </div>
 
         <div>
           <label
             htmlFor="checkin-file-input"
-            className="block text-xs text-zinc-400 mb-1"
+            className="block text-xs font-medium text-zinc-400 mb-1.5"
           >
-            Choose Photo
+            Photo File
           </label>
           <input
             id="checkin-file-input"
             type="file"
             accept="image/jpeg,image/png,image/webp"
             onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-            className="w-full text-xs text-zinc-400 file:mr-3 file:min-h-10 file:px-3.5 file:py-2 file:rounded-xl file:border-0 file:bg-zinc-800 file:text-zinc-100 hover:file:bg-zinc-700"
+            className="w-full text-xs text-zinc-400 file:mr-4 file:min-h-10 file:rounded-full file:border file:border-zinc-700 file:bg-zinc-900 file:px-4 file:py-2 file:text-xs file:font-medium file:text-zinc-100 hover:file:bg-zinc-800 cursor-pointer"
             required
           />
         </div>
@@ -372,55 +378,55 @@ export function PhotoCheckinCard({
         <button
           type="submit"
           disabled={!token || !selectedFile || processingPhoto}
-          className="w-full min-h-12 bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-zinc-950 font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer"
+          className="w-full min-h-12 rounded-full bg-zinc-100 hover:bg-white disabled:opacity-40 text-zinc-950 text-sm font-semibold px-5 py-2.5 transition cursor-pointer"
         >
           {processingPhoto
             ? "Aligning & Analyzing..."
-            : "Upload & Process Photo"}
+            : "Upload & Analyze Check-In"}
         </button>
       </form>
 
       {photoResult && (
-        <div className="border-t border-zinc-800 pt-4 space-y-4">
-          <div className="grid grid-cols-3 gap-2 text-center text-xs">
-            <div className="bg-zinc-950 border border-zinc-800 p-2.5 rounded-xl">
-              <div className="text-zinc-400">Pose</div>
-              <div className="font-mono font-semibold text-sm mt-0.5">
-                {photoResult.pose_detected ? "Detected" : "Fallback"}
+        <div className="border-t border-zinc-800/80 pt-6 space-y-5">
+          <div className="grid grid-cols-3 gap-3 text-center">
+            <div className="rounded-2xl border border-zinc-800/80 bg-zinc-950/80 p-3.5">
+              <div className="text-xs text-zinc-400">Pose</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-zinc-100">
+                {photoResult.pose_detected ? "Aligned" : "Fallback"}
               </div>
             </div>
-            <div className="bg-zinc-950 border border-zinc-800 p-2.5 rounded-xl">
-              <div className="text-zinc-400">Shoulder:Waist</div>
-              <div className="font-mono font-semibold text-sm mt-0.5">
-                {photoResult.shoulder_to_waist_ratio ?? "N/A"}
+            <div className="rounded-2xl border border-zinc-800/80 bg-zinc-950/80 p-3.5">
+              <div className="text-xs text-zinc-400">Shoulder : Waist</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-zinc-100">
+                {photoResult.shoulder_to_waist_ratio ?? "—"}
               </div>
             </div>
-            <div className="bg-zinc-950 border border-zinc-800 p-2.5 rounded-xl">
-              <div className="text-zinc-400">Waist:Hip</div>
-              <div className="font-mono font-semibold text-sm mt-0.5">
-                {photoResult.waist_to_hip_ratio ?? "N/A"}
+            <div className="rounded-2xl border border-zinc-800/80 bg-zinc-950/80 p-3.5">
+              <div className="text-xs text-zinc-400">Waist : Hip</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-zinc-100">
+                {photoResult.waist_to_hip_ratio ?? "—"}
               </div>
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-4 items-center sm:items-start">
+          <div className="flex flex-col sm:flex-row gap-5 items-start">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={photoResult.aligned_preview_url}
               alt="Pose-aligned physique preview"
-              className="w-full max-w-56 sm:w-36 aspect-[3/4] object-cover rounded-xl border border-zinc-700 bg-zinc-950 shrink-0"
+              className="w-full max-w-52 sm:w-36 aspect-[3/4] object-cover rounded-2xl border border-zinc-800 bg-zinc-950 shrink-0"
             />
 
-            {structuredAssessment ? (
-              <div className="space-y-3 text-xs sm:text-sm w-full">
+            {structuredAssessment && (
+              <div className="space-y-4 text-sm flex-1 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-emerald-400">
-                    Verdict: {VERDICT_LABELS[structuredAssessment.verdict]}
+                  <span className="rounded-full bg-emerald-500/10 border border-emerald-500/30 px-3 py-1 text-xs font-medium text-emerald-300">
+                    {VERDICT_LABELS[structuredAssessment.verdict]}
                   </span>
                   {typeof rawCritique?.overall_trajectory_score ===
                     "number" && (
-                    <span className="font-mono text-xs text-zinc-300 bg-zinc-950 border border-zinc-800 px-2.5 py-1 rounded-lg">
-                      Score: {rawCritique.overall_trajectory_score}/100
+                    <span className="font-mono text-xs text-zinc-300">
+                      Trajectory {rawCritique.overall_trajectory_score}/100
                     </span>
                   )}
                 </div>
@@ -429,35 +435,19 @@ export function PhotoCheckinCard({
                   {structuredAssessment.current_shape_summary}
                 </p>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                  <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-3 space-y-1">
-                    <div className="font-semibold text-zinc-200">
-                      Workout Adjustment
-                    </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-2xl border border-zinc-800/80 bg-zinc-950/70 p-4 space-y-1.5">
+                    <div className="font-semibold text-zinc-100">Training</div>
                     <p className="text-zinc-300 leading-relaxed">
                       {
                         structuredAssessment.workout_adjustment
                           .volume_and_density_directive
                       }
                     </p>
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {structuredAssessment.workout_adjustment.priority_muscle_groups.map(
-                        (muscle) => (
-                          <span
-                            key={muscle}
-                            className="bg-emerald-950/80 border border-emerald-800 text-emerald-300 px-2 py-0.5 rounded-md text-[11px]"
-                          >
-                            {muscle}
-                          </span>
-                        ),
-                      )}
-                    </div>
                   </div>
 
-                  <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-3 space-y-1">
-                    <div className="font-semibold text-zinc-200">
-                      Diet Adjustment
-                    </div>
+                  <div className="rounded-2xl border border-zinc-800/80 bg-zinc-950/70 p-4 space-y-1.5">
+                    <div className="font-semibold text-zinc-100">Nutrition</div>
                     <p className="text-sky-300 font-medium">
                       {structuredAssessment.diet_adjustment.caloric_stance}
                     </p>
@@ -465,13 +455,6 @@ export function PhotoCheckinCard({
                       {
                         structuredAssessment.diet_adjustment
                           .protein_and_macro_priority
-                      }
-                    </p>
-                    <p className="text-zinc-400 leading-relaxed">
-                      Habit:{" "}
-                      {
-                        structuredAssessment.diet_adjustment
-                          .immediate_weekly_habit
                       }
                     </p>
                   </div>
@@ -482,51 +465,19 @@ export function PhotoCheckinCard({
                     type="button"
                     disabled={!token || applyingWorkout}
                     onClick={() =>
-                      handleApplyFocus(
+                      void handleApplyFocus(
                         structuredAssessment.workout_adjustment
                           .next_session_focus_prompt,
                       )
                     }
-                    className="w-full min-h-11 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold px-4 py-2 rounded-xl transition cursor-pointer"
+                    className="rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 px-4 py-2 text-xs font-medium text-zinc-100 transition cursor-pointer"
                   >
                     {applyingWorkout
-                      ? "Updating Next Workout..."
-                      : "Apply to Next Workout"}
+                      ? "Applying Focus..."
+                      : "Apply Focus to Next Workout"}
                   </button>
                 )}
               </div>
-            ) : rawCritique ? (
-              <div className="space-y-2 text-xs sm:text-sm w-full">
-                {typeof rawCritique.overall_trajectory_score === "number" && (
-                  <div className="font-semibold text-emerald-400">
-                    Goal Alignment Score: {rawCritique.overall_trajectory_score}
-                    /100
-                  </div>
-                )}
-                {rawCritique.body_composition_summary && (
-                  <p className="text-zinc-300 leading-relaxed">
-                    {rawCritique.body_composition_summary}
-                  </p>
-                )}
-                {rawCritique.recommended_training_focus && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {rawCritique.recommended_training_focus.map((area) => (
-                      <span
-                        key={area}
-                        className="bg-emerald-950/80 border border-emerald-800 text-emerald-300 px-2.5 py-1 rounded-lg text-xs"
-                      >
-                        {area}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-zinc-400 leading-relaxed">
-                Reference photo saved and pose-aligned. Upload a{" "}
-                <strong className="text-zinc-200">Progress Check-In</strong>{" "}
-                photo next for AI comparison feedback.
-              </p>
             )}
           </div>
         </div>

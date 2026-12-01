@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { GoogleLogin, GoogleOAuthProvider } from "@react-oauth/google";
+import { GoogleLogin } from "@react-oauth/google";
 
 const RAW_API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ??
@@ -9,7 +9,9 @@ const RAW_API_BASE =
   "http://localhost:8000";
 const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, "");
 
-export async function exchangeGoogleIdToken(idToken: string): Promise<string> {
+export async function exchangeGoogleIdToken(
+  idToken: string,
+): Promise<{ accessToken: string; email: string | null }> {
   const response = await fetch(`${API_BASE_URL}/api/v1/auth/google`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -29,12 +31,18 @@ export async function exchangeGoogleIdToken(idToken: string): Promise<string> {
     throw new Error(detail);
   }
 
-  const data = (await response.json()) as { access_token?: string };
+  const data = (await response.json()) as {
+    access_token?: string;
+    email?: string | null;
+  };
   if (!data.access_token) {
     throw new Error("Backend did not return an access_token.");
   }
 
-  return data.access_token;
+  return {
+    accessToken: data.access_token,
+    email: typeof data.email === "string" ? data.email : null,
+  };
 }
 
 export interface GoogleSignInCardProps {
@@ -68,66 +76,64 @@ export function GoogleSignInCard({
   }
 
   return (
-    <GoogleOAuthProvider clientId={clientId}>
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-        <div>
-          <div className="text-sm font-semibold text-zinc-100">
-            {signedInEmail
-              ? `Signed in as ${signedInEmail}`
-              : "Sign in with Google"}
-          </div>
-          <p className="text-xs text-zinc-400">
-            {signedInEmail
-              ? "Your session token is active for profile, photos, and workouts."
-              : "Exchanges your Google credential for a Kinetix session token."}
-          </p>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+      <div>
+        <div className="text-sm font-semibold text-zinc-100">
+          {signedInEmail
+            ? `Signed in as ${signedInEmail}`
+            : "Sign in with Google"}
         </div>
-
-        <div className="flex items-center gap-3">
-          <GoogleLogin
-            theme="filled_black"
-            shape="pill"
-            onSuccess={(credentialResponse) => {
-              const idToken = credentialResponse.credential;
-              if (!idToken) {
-                onError("Google sign-in succeeded without a credential token.");
-                return;
-              }
-
-              onError(null);
-              onStatusChange?.("Verifying Google account...");
-
-              void exchangeGoogleIdToken(idToken)
-                .then((appToken) => {
-                  onStatusChange?.("Signed in with Google");
-                  onTokenReceived(appToken, null);
-                })
-                .catch((err) => {
-                  onStatusChange?.("Sign-in error");
-                  onError(
-                    err instanceof Error
-                      ? err.message
-                      : "Failed to exchange Google token.",
-                  );
-                });
-            }}
-            onError={() => {
-              onStatusChange?.("Sign-in cancelled");
-              onError("Google Sign-In popup failed or was closed.");
-            }}
-          />
-
-          {onSignOut && (
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
-            >
-              Sign Out
-            </button>
-          )}
-        </div>
+        <p className="text-xs text-zinc-400">
+          {signedInEmail
+            ? "Your session token is active for profile, photos, and workouts."
+            : "Exchanges your Google credential for a Kinetix session token."}
+        </p>
       </div>
-    </GoogleOAuthProvider>
+
+      <div className="flex items-center gap-3">
+        <GoogleLogin
+          theme="filled_black"
+          shape="pill"
+          onSuccess={(credentialResponse) => {
+            const idToken = credentialResponse.credential;
+            if (!idToken) {
+              onError("Google sign-in succeeded without a credential token.");
+              return;
+            }
+
+            onError(null);
+            onStatusChange?.("Verifying Google account...");
+
+            void exchangeGoogleIdToken(idToken)
+              .then(({ accessToken, email }) => {
+                onStatusChange?.("Signed in with Google");
+                onTokenReceived(accessToken, email);
+              })
+              .catch((err) => {
+                onStatusChange?.("Sign-in error");
+                onError(
+                  err instanceof Error
+                    ? err.message
+                    : "Failed to exchange Google token.",
+                );
+              });
+          }}
+          onError={() => {
+            onStatusChange?.("Sign-in cancelled");
+            onError("Google Sign-In popup failed or was closed.");
+          }}
+        />
+
+        {onSignOut && (
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+          >
+            Sign Out
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

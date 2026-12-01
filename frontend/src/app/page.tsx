@@ -1,243 +1,173 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { api, type DailyWorkout, type UserProfile } from "@/lib/api";
-import { GoogleSignInCard } from "@/features/auth/GoogleSignInCard";
-import { ProfileCard } from "@/features/profile/ProfileCard";
-import {
-  fetchPhotoHistory,
-  PhotoCheckinCard,
-  PhotoHistoryCard,
-  type PhotoCheckIn,
-  type SortDirection,
-} from "@/features/photos";
-import { WorkoutBoard } from "@/features/workouts/WorkoutBoard";
+import { useState } from "react";
+import { useKinetixWorkspace } from "@/features/workspace/useKinetixWorkspace";
+import { LandingView } from "@/features/workspace/views/LandingView";
+import { TodayView } from "@/features/workspace/views/TodayView";
+import { CheckinsView } from "@/features/workspace/views/CheckinsView";
+import { ProfileView } from "@/features/workspace/views/ProfileView";
 
-const TOKEN_STORAGE_KEY = "kinetix_token";
+type ActiveTab = "today" | "checkins" | "profile";
 
-export default function DashboardPage() {
-  const [token, setToken] = useState<string | null>(null);
-  const [tokenInput, setTokenInput] = useState<string>("");
-  const [statusMessage, setStatusMessage] = useState<string>(
-    "Sign in or enter token",
-  );
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+export default function KinetixAppPage() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>("today");
+  const workspace = useKinetixWorkspace();
 
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [checkins, setCheckins] = useState<PhotoCheckIn[]>([]);
-  const [totalCount, setTotalCount] = useState<number>(0);
-  const [order, setOrder] = useState<SortDirection>("desc");
-  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
-
-  const [externalFocusRequest, setExternalFocusRequest] = useState<{
-    id: string;
-    prompt: string;
-    autoGenerate?: boolean;
-  } | null>(null);
-
-  const loadHistory = useCallback(
-    async (authToken: string, sortOrder: SortDirection) => {
-      setLoadingHistory(true);
-      try {
-        const data = await fetchPhotoHistory(authToken, sortOrder, 50);
-        setCheckins(data.checkins);
-        setTotalCount(data.total);
-      } catch (err) {
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : "Failed to load check-in history.",
-        );
-      } finally {
-        setLoadingHistory(false);
-      }
-    },
-    [],
-  );
-
-  const refreshProfileAndHistory = useCallback(
-    async (authToken: string, sortOrder: SortDirection) => {
-      try {
-        const [loadedProfile] = await Promise.all([
-          api.getProfile(authToken),
-          loadHistory(authToken, sortOrder),
-        ]);
-        setProfile(loadedProfile);
-        setStatusMessage("Ready");
-      } catch (err) {
-        setErrorMessage(
-          err instanceof Error ? err.message : "Failed to load user workspace.",
-        );
-        setStatusMessage("Auth / API error");
-      }
-    },
-    [loadHistory],
-  );
-
-  useEffect(() => {
-    const stored = window.localStorage.getItem(TOKEN_STORAGE_KEY)?.trim() ?? "";
-    if (stored) {
-      setTokenInput(stored);
-      setToken(stored);
-      void refreshProfileAndHistory(stored, "desc");
-    }
-  }, [refreshProfileAndHistory]);
-
-  const applyAuthenticatedToken = useCallback(
-    (nextToken: string) => {
-      const cleaned = nextToken.trim();
-      setErrorMessage(null);
-
-      if (!cleaned) {
-        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-        setTokenInput("");
-        setToken(null);
-        setProfile(null);
-        setCheckins([]);
-        setTotalCount(0);
-        setStatusMessage("Signed out");
-        return;
-      }
-
-      window.localStorage.setItem(TOKEN_STORAGE_KEY, cleaned);
-      setTokenInput(cleaned);
-      setToken(cleaned);
-      setStatusMessage("Loading workspace...");
-      void refreshProfileAndHistory(cleaned, order);
-    },
-    [order, refreshProfileAndHistory],
-  );
-
-  async function handleApplyToken(e: React.FormEvent) {
-    e.preventDefault();
-    applyAuthenticatedToken(tokenInput);
-  }
-
-  async function handleOrderChange(nextOrder: SortDirection) {
-    setOrder(nextOrder);
-    if (token) {
-      await loadHistory(token, nextOrder);
-    }
-  }
-
-  async function handlePhotoDeleted(deletedPhotoId: string) {
-    setCheckins((prev) => prev.filter((item) => item.id !== deletedPhotoId));
-    setTotalCount((prev) => Math.max(0, prev - 1));
-    if (token) {
-      await refreshProfileAndHistory(token, order);
-    }
-  }
-
-  async function handleApplyWorkoutFocus(
-    focusPrompt: string,
-  ): Promise<DailyWorkout | void> {
-    setExternalFocusRequest({
-      id: `${Date.now()}`,
-      prompt: focusPrompt,
-      autoGenerate: true,
-    });
+  if (!workspace.token) {
+    return (
+      <LandingView
+        statusMessage={workspace.statusMessage}
+        signedInEmail={workspace.signedInEmail}
+        errorMessage={workspace.errorMessage}
+        onTokenReceived={(appToken, email) => {
+          workspace.applyAuthenticatedToken(appToken, email);
+          setActiveTab("today");
+        }}
+        onStatusChange={workspace.setStatusMessage}
+        onError={workspace.handleSignInError}
+      />
+    );
   }
 
   return (
-    <main className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-zinc-100">
-            Kinetix AI Coach
-          </h1>
-          <p className="text-xs text-zinc-400">
-            Pose-normalized physique tracking &amp; adaptive daily programming
-          </p>
-        </div>
+    <div className="min-h-screen bg-[#09090b] text-zinc-100">
+      <header className="sticky top-0 z-20 border-b border-zinc-800/70 bg-[#09090b]/85 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-8">
+          <div className="flex items-center gap-3">
+            <span className="text-base font-semibold tracking-tight text-zinc-100">
+              Kinetix
+            </span>
+            <span className="hidden sm:inline-block text-xs font-mono text-zinc-500">
+              {workspace.statusMessage}
+            </span>
+          </div>
 
-        <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-mono text-zinc-300">
-          {statusMessage}
-        </span>
+          <nav
+            aria-label="Primary workspace sections"
+            className="inline-flex rounded-full border border-zinc-800 bg-zinc-900/90 p-1 text-xs font-medium"
+          >
+            {(
+              [
+                { id: "today", label: "Today" },
+                { id: "checkins", label: "Check-Ins" },
+                { id: "profile", label: "Profile" },
+              ] as const
+            ).map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`rounded-full px-4 py-1.5 transition cursor-pointer ${
+                    active
+                      ? "bg-zinc-100 text-zinc-950 font-semibold shadow-xs"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <button
+            type="button"
+            onClick={() => {
+              workspace.applyAuthenticatedToken("");
+              setActiveTab("today");
+            }}
+            className="rounded-full border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 px-3.5 py-1.5 text-xs font-medium text-zinc-300 transition cursor-pointer"
+          >
+            Sign Out
+          </button>
+        </div>
       </header>
 
-      <GoogleSignInCard
-        signedInEmail={
-          token && profile?.user_id
-            ? `Tenant ${profile.user_id.slice(0, 8)}`
-            : null
-        }
-        onTokenReceived={(appToken) => applyAuthenticatedToken(appToken)}
-        onSignOut={() => applyAuthenticatedToken("")}
-        onStatusChange={setStatusMessage}
-        onError={setErrorMessage}
-      />
+      <main className="mx-auto w-full max-w-5xl space-y-8 px-5 py-8 sm:px-8 sm:py-10">
+        {workspace.errorMessage && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-red-500/30 bg-red-950/40 px-4 py-3 text-sm text-red-200"
+          >
+            {workspace.errorMessage}
+          </div>
+        )}
 
-      <form
-        onSubmit={(e) => void handleApplyToken(e)}
-        className="flex flex-col sm:flex-row gap-2 bg-zinc-900/70 border border-zinc-800 rounded-2xl p-3.5 sm:p-4"
-      >
-        <input
-          type="password"
-          value={tokenInput}
-          onChange={(e) => setTokenInput(e.target.value)}
-          placeholder="Or paste Bearer token manually (saved to localStorage)"
-          aria-label="Bearer token"
-          className="flex-1 min-h-10 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs sm:text-sm font-mono text-zinc-100"
-        />
-        <button
-          type="submit"
-          className="min-h-10 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 text-xs sm:text-sm font-semibold px-4 py-2 transition cursor-pointer shrink-0"
-        >
-          Use Token
-        </button>
-      </form>
+        {activeTab === "today" && (
+          <TodayView
+            token={workspace.token}
+            profile={workspace.profile}
+            savedWorkouts={workspace.savedWorkouts}
+            latestAnalysis={workspace.latestAnalysis}
+            activeWorkout={workspace.activeWorkout}
+            todayWorkouts={workspace.todayWorkouts}
+            totalCount={workspace.totalCount}
+            externalFocusRequest={workspace.externalFocusRequest}
+            onUseSavedWorkoutDirectly={async (item, options) => {
+              await workspace.handleUseSavedWorkoutDirectly(item, options);
+              setActiveTab("today");
+            }}
+            onDeleteScheduledWorkout={workspace.handleDeleteScheduledWorkout}
+            onDeleteSavedWorkout={workspace.handleDeleteSavedWorkout}
+            onStatusChange={workspace.setStatusMessage}
+            onError={workspace.setErrorMessage}
+            onExternalFocusConsumed={(id) =>
+              workspace.setExternalFocusRequest((curr) =>
+                curr?.id === id ? null : curr,
+              )
+            }
+            onWorkoutChange={workspace.setActiveWorkout}
+            onSessionsChange={workspace.setTodayWorkouts}
+          />
+        )}
 
-      {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-xl border border-red-500/40 bg-red-950/50 px-4 py-3 text-sm text-red-200"
-        >
-          {errorMessage}
-        </div>
-      )}
+        {activeTab === "checkins" && (
+          <CheckinsView
+            token={workspace.token}
+            checkins={workspace.checkins}
+            totalCount={workspace.totalCount}
+            order={workspace.order}
+            loadingHistory={workspace.loadingHistory}
+            onStatusChange={workspace.setStatusMessage}
+            onError={workspace.setErrorMessage}
+            onPhotoProcessed={async (analysis) => {
+              if (analysis) {
+                workspace.setLatestAnalysis(analysis);
+              }
+              await workspace.refreshProfileAndHistory(
+                workspace.token!,
+                workspace.order,
+              );
+            }}
+            onApplyWorkoutFocus={async (focusPrompt) => {
+              setActiveTab("today");
+              return workspace.handleApplyWorkoutFocus(focusPrompt);
+            }}
+            onOrderChange={workspace.handleOrderChange}
+            onRefresh={() =>
+              workspace.token
+                ? workspace.loadHistory(workspace.token, workspace.order)
+                : Promise.resolve()
+            }
+            onPhotoDeleted={workspace.handlePhotoDeleted}
+          />
+        )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <ProfileCard
-          token={token}
-          profile={profile}
-          onProfileSaved={setProfile}
-          onStatusChange={setStatusMessage}
-          onError={setErrorMessage}
-        />
-
-        <PhotoCheckinCard
-          token={token}
-          onStatusChange={setStatusMessage}
-          onError={setErrorMessage}
-          onPhotoProcessed={() =>
-            token ? refreshProfileAndHistory(token, order) : Promise.resolve()
-          }
-          onApplyWorkoutFocus={handleApplyWorkoutFocus}
-        />
-      </div>
-
-      <WorkoutBoard
-        token={token}
-        onStatusChange={setStatusMessage}
-        onError={setErrorMessage}
-        externalFocusRequest={externalFocusRequest}
-        onExternalFocusConsumed={(id) =>
-          setExternalFocusRequest((curr) => (curr?.id === id ? null : curr))
-        }
-      />
-
-      <PhotoHistoryCard
-        token={token}
-        checkins={checkins}
-        totalCount={totalCount}
-        order={order}
-        loading={loadingHistory}
-        onOrderChange={(next) => void handleOrderChange(next)}
-        onRefresh={() =>
-          token ? loadHistory(token, order) : Promise.resolve()
-        }
-        onPhotoDeleted={handlePhotoDeleted}
-      />
-    </main>
+        {activeTab === "profile" && (
+          <ProfileView
+            token={workspace.token}
+            profile={workspace.profile}
+            onProfileSaved={(updated) => {
+              workspace.setProfile(updated);
+              workspace.setStatusMessage("Profile updated");
+            }}
+            onSavedWorkoutsChange={workspace.setSavedWorkouts}
+            onStatusChange={workspace.setStatusMessage}
+            onError={workspace.setErrorMessage}
+          />
+        )}
+      </main>
+    </div>
   );
 }

@@ -53,81 +53,9 @@ export interface PhotoHistoryResponse {
 
 export type SortDirection = "asc" | "desc";
 
-const RAW_API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const API_BASE = RAW_API_BASE.replace(/\/+$/, "");
-
-const READ_TIMEOUT_MS = 15_000;
-const AI_TIMEOUT_MS = 60_000;
-
-export class ApiRequestError extends Error {
-  public readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "ApiRequestError";
-    this.status = status;
-  }
-}
-
-function buildAuthHeaders(token: string): Record<string, string> {
-  const trimmed = token.trim();
-  if (!trimmed) {
-    throw new Error("Missing authentication token.");
-  }
-  return {
-    Authorization: `Bearer ${trimmed}`,
-  };
-}
-
-async function parseErrorMessage(
-  res: Response,
-  fallback: string,
-): Promise<string> {
-  const contentType = res.headers.get("content-type") ?? "";
-  try {
-    if (contentType.includes("application/json")) {
-      const payload = (await res.json()) as {
-        detail?: unknown;
-        message?: unknown;
-      };
-      if (typeof payload.detail === "string" && payload.detail.trim()) {
-        return payload.detail.trim();
-      }
-      if (typeof payload.message === "string" && payload.message.trim()) {
-        return payload.message.trim();
-      }
-    }
-    const text = (await res.text()).trim();
-    return text || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export async function fetchPhotoHistory(
-  token: string,
-  order: SortDirection = "asc",
-  limit = 50,
-): Promise<PhotoHistoryResponse> {
-  const headers = buildAuthHeaders(token);
-  const url = `${API_BASE}/api/v1/photos?order=${encodeURIComponent(order)}&limit=${encodeURIComponent(String(limit))}`;
-
-  const res = await fetch(url, {
-    method: "GET",
-    headers,
-    cache: "no-store",
-    signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-  });
-
-  if (!res.ok) {
-    const message = await parseErrorMessage(
-      res,
-      `Failed to fetch photo history (HTTP ${res.status}).`,
-    );
-    throw new ApiRequestError(message, res.status);
-  }
-
-  return (await res.json()) as PhotoHistoryResponse;
+export interface FetchPhotoHistoryOptions {
+  order?: SortDirection;
+  limit?: number;
 }
 
 export interface UploadPhotoCheckInInput {
@@ -136,11 +64,60 @@ export interface UploadPhotoCheckInInput {
   notes?: string;
 }
 
+function resolveSortDirection(
+  raw: unknown,
+  fallback: SortDirection = "asc",
+): SortDirection {
+  if (raw === "asc" || raw === "desc") {
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === "asc" || normalized === "desc") {
+      return normalized;
+    }
+  }
+  return fallback;
+}
+
+function normalizeLimit(raw: unknown, fallback: number): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.trunc(raw);
+  }
+  return fallback;
+}
+
+export async function fetchPhotoHistory(
+  token: string,
+  order: SortDirection | FetchPhotoHistoryOptions = "asc",
+  limit = 50,
+): Promise<PhotoHistoryResponse> {
+  const isOptionsObject = typeof order === "object" && order !== null;
+  const resolvedOrder = isOptionsObject
+    ? resolveSortDirection(order.order, "desc")
+    : resolveSortDirection(order, "asc");
+  const resolvedLimit = isOptionsObject
+    ? normalizeLimit(order.limit, limit)
+    : normalizeLimit(limit, 50);
+
+  const data = await api.fetchPhotoHistory(token, {
+    order: resolvedOrder,
+    limit: resolvedLimit,
+  });
+  return data as unknown as PhotoHistoryResponse;
+}
+
+export async function deletePhoto(
+  token: string,
+  photoId: string,
+): Promise<void> {
+  await api.deletePhoto(photoId, token);
+}
+
 export async function uploadPhotoCheckIn(
   token: string,
   input: UploadPhotoCheckInInput,
 ): Promise<PhotoCheckIn> {
-  const headers = buildAuthHeaders(token);
   const formData = new FormData();
   formData.append("file", input.file);
   formData.append("pose_label", input.poseLabel.trim() || "checkin");
@@ -150,52 +127,17 @@ export async function uploadPhotoCheckIn(
     formData.append("notes", cleanNotes);
   }
 
-  const res = await fetch(`${API_BASE}/api/v1/photos/checkin`, {
-    method: "POST",
-    headers,
-    body: formData,
-    signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-  });
-
-  if (!res.ok) {
-    const message = await parseErrorMessage(
-      res,
-      `Failed to upload physique check-in (HTTP ${res.status}).`,
-    );
-    throw new ApiRequestError(message, res.status);
-  }
+  const res = await api.authedFetch(
+    "/api/v1/photos/checkin",
+    token,
+    {
+      method: "POST",
+      body: formData,
+    },
+    60_000,
+  );
 
   return (await res.json()) as PhotoCheckIn;
-}
-
-export async function deletePhoto(
-  token: string,
-  photoId: string,
-): Promise<void> {
-  const headers = buildAuthHeaders(token);
-  const trimmedId = photoId.trim();
-  if (!trimmedId) {
-    throw new Error("Photo ID is required.");
-  }
-
-  const res = await fetch(
-    `${API_BASE}/api/v1/photos/${encodeURIComponent(trimmedId)}`,
-    {
-      method: "DELETE",
-      headers,
-      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-    },
-  );
-
-  if (res.status === 204 || res.ok) {
-    return;
-  }
-
-  const message = await parseErrorMessage(
-    res,
-    `Failed to delete photo (HTTP ${res.status}).`,
-  );
-  throw new ApiRequestError(message, res.status);
 }
 
 export async function generateWorkoutFromFocus(

@@ -61,27 +61,32 @@ export function PhotoHistoryCard({
   }
 
   return (
-    <section className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-4 sm:p-6 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base sm:text-lg font-semibold">
-          Check-In History ({totalCount})
-        </h2>
+    <section className="rounded-3xl border border-zinc-800/80 bg-zinc-900/50 p-6 sm:p-8 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-zinc-100">
+            Progress Archive
+          </h2>
+          <p className="text-sm text-zinc-400 mt-0.5">
+            {totalCount} {totalCount === 1 ? "check-in" : "check-ins"} recorded
+          </p>
+        </div>
 
         <div className="flex items-center gap-2 text-xs">
           <button
             type="button"
             onClick={() => onOrderChange(order === "asc" ? "desc" : "asc")}
-            className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+            className="rounded-full border border-zinc-800 bg-zinc-950 px-3.5 py-2 font-medium text-zinc-200 hover:bg-zinc-900 transition cursor-pointer"
           >
-            Order: {order.toUpperCase()}
+            {order === "desc" ? "Newest first" : "Oldest first"}
           </button>
           <button
             type="button"
             disabled={loading || !token}
             onClick={() => void onRefresh()}
-            className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-700 disabled:opacity-50 cursor-pointer"
+            className="rounded-full border border-zinc-800 bg-zinc-950 px-3.5 py-2 font-medium text-zinc-200 hover:bg-zinc-900 disabled:opacity-40 transition cursor-pointer"
           >
-            {loading ? "Loading..." : "Refresh"}
+            {loading ? "Syncing..." : "Refresh"}
           </button>
         </div>
       </div>
@@ -89,25 +94,28 @@ export function PhotoHistoryCard({
       {deleteError && (
         <div
           role="alert"
-          className="rounded-xl border border-red-500/40 bg-red-950/50 px-4 py-2.5 text-xs sm:text-sm text-red-200"
+          className="rounded-2xl border border-red-500/30 bg-red-950/40 px-4 py-3 text-sm text-red-200"
         >
           {deleteError}
         </div>
       )}
 
       {checkins.length === 0 ? (
-        <p className="text-sm text-zinc-400">
-          No check-in photos recorded yet.
-        </p>
+        <div className="rounded-2xl border border-zinc-800/70 bg-zinc-950/60 p-8 text-center">
+          <p className="text-sm text-zinc-400">
+            No physique check-ins yet. Upload a baseline or progress photo to
+            begin tracking visual changes.
+          </p>
+        </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {checkins.map((photo) => {
             const isDeleting = deletingId === photo.id;
 
             return (
               <article
                 key={photo.id}
-                className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/80 flex flex-col justify-between"
+                className="overflow-hidden rounded-2xl border border-zinc-800/80 bg-zinc-950/80 flex flex-col justify-between"
               >
                 <div className="aspect-[3/4] w-full overflow-hidden bg-zinc-950">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -118,36 +126,36 @@ export function PhotoHistoryCard({
                   />
                 </div>
 
-                <div className="p-3 space-y-2">
+                <div className="p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs font-medium uppercase text-zinc-200">
+                    <span className="rounded-full bg-zinc-900 border border-zinc-800 px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-zinc-200">
                       {photo.pose_label}
                     </span>
-                    <span className="text-xs text-zinc-400">
+                    <span className="text-xs font-mono text-zinc-400">
                       {formatUtcDate(photo.created_at)}
                     </span>
                   </div>
 
                   {photo.days_since_previous !== null && (
-                    <p className="text-xs text-zinc-400">
-                      +{photo.days_since_previous}d since previous
+                    <p className="text-xs text-emerald-400/90 font-medium">
+                      +{photo.days_since_previous}d since previous check-in
                     </p>
                   )}
 
                   {photo.notes && (
-                    <p className="text-xs text-zinc-300 break-words">
+                    <p className="text-xs text-zinc-300 leading-relaxed break-words">
                       {photo.notes}
                     </p>
                   )}
 
-                  <div className="pt-1 flex justify-end">
+                  <div className="pt-2 flex justify-end border-t border-zinc-900">
                     <button
                       type="button"
                       disabled={!token || isDeleting}
                       onClick={() => void handleDelete(photo)}
-                      className="rounded-lg border border-red-500/30 bg-red-950/40 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/60 disabled:opacity-50 cursor-pointer"
+                      className="rounded-full px-3 py-1 text-xs font-medium text-red-300/90 hover:bg-red-950/60 hover:text-red-200 disabled:opacity-40 transition cursor-pointer"
                     >
-                      {isDeleting ? "Deleting..." : "Delete"}
+                      {isDeleting ? "Removing..." : "Delete"}
                     </button>
                   </div>
                 </div>
