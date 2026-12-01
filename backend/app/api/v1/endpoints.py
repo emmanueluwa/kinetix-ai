@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -151,6 +151,7 @@ class PhotoHistoryResponse(BaseModel):
 class DailyWorkoutResponse(BaseModel):
     plan_id: uuid.UUID
     plan_date: date
+    session_number: int = 1
     focus_area: str
     rationale: str
     tasks: list[dict[str, Any]]
@@ -159,6 +160,7 @@ class DailyWorkoutResponse(BaseModel):
 
 class GenerateWorkoutRequest(BaseModel):
     regenerate: bool = False
+    new_session: bool = False
     session_request: str | None = Field(default=None, max_length=500)
 
 
@@ -170,6 +172,47 @@ class ActivateSavedWorkoutRequest(BaseModel):
     saved_workout_id: str | None = Field(default=None, max_length=120)
     name: str | None = Field(default=None, max_length=120)
     description: str | None = Field(default=None, max_length=500)
+    new_session: bool = True
+
+
+def _serialize_workout_plan(plan: DailyWorkoutPlan) -> DailyWorkoutResponse:
+    return DailyWorkoutResponse(
+        plan_id=plan.id,
+        plan_date=plan.plan_date,
+        session_number=getattr(plan, "session_number", 1) or 1,
+        focus_area=plan.focus_area,
+        rationale=plan.rationale,
+        tasks=plan.tasks,
+        completed=plan.completed,
+    )
+
+
+async def _get_day_plans(
+    db: AsyncSession, user_id: uuid.UUID, target_date: date
+) -> list[DailyWorkoutPlan]:
+    stmt = (
+        select(DailyWorkoutPlan)
+        .where(
+            DailyWorkoutPlan.user_id == user_id,
+            DailyWorkoutPlan.plan_date == target_date,
+        )
+        .order_by(
+            DailyWorkoutPlan.session_number.asc(),
+            DailyWorkoutPlan.created_at.asc(),
+        )
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def _next_session_number(
+    db: AsyncSession, user_id: uuid.UUID, target_date: date
+) -> int:
+    stmt = select(func.coalesce(func.max(DailyWorkoutPlan.session_number), 0)).where(
+        DailyWorkoutPlan.user_id == user_id,
+        DailyWorkoutPlan.plan_date == target_date,
+    )
+    current_max = (await db.execute(stmt)).scalar_one()
+    return int(current_max) + 1
 
 
 def _build_tasks_from_saved_workout(
@@ -184,7 +227,6 @@ def _build_tasks_from_saved_workout(
         if line.strip(" -•\t")
     ]
 
-    # If the user wrote multi-line notes/steps, make each line a checkable task.
     if len(lines) > 1:
         return [
             {
@@ -216,6 +258,18 @@ def _build_tasks_from_saved_workout(
             "completed": False,
         }
     ]
+
+
+@router.get(
+    "/workouts/today",
+    response_model=list[DailyWorkoutResponse],
+)
+async def list_todays_workouts(
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[DailyWorkoutResponse]:
+    plans = await _get_day_plans(db, user.user_id, date.today())
+    return [_serialize_workout_plan(p) for p in plans]
 
 
 @router.post(
@@ -267,25 +321,24 @@ async def activate_saved_workout(
         or f"Loaded directly from your saved workout '{workout_name}' without AI regeneration."
     )
 
-    existing_stmt = select(DailyWorkoutPlan).where(
-        DailyWorkoutPlan.user_id == user.user_id,
-        DailyWorkoutPlan.plan_date == today,
-    )
-    existing_plan = (await db.execute(existing_stmt)).scalar_one_or_none()
+    existing_plans = await _get_day_plans(db, user.user_id, today)
 
-    if existing_plan is not None:
-        existing_plan.focus_area = workout_name[:120]
-        existing_plan.rationale = rationale
-        existing_plan.tasks = serialized_tasks
-        existing_plan.completed = False
-        flag_modified(existing_plan, "tasks")
+    if not body.new_session and existing_plans:
+        target_plan = existing_plans[-1]
+        target_plan.focus_area = workout_name[:120]
+        target_plan.rationale = rationale
+        target_plan.tasks = serialized_tasks
+        target_plan.completed = False
+        flag_modified(target_plan, "tasks")
         await db.commit()
-        await db.refresh(existing_plan)
-        plan = existing_plan
+        await db.refresh(target_plan)
+        plan = target_plan
     else:
+        next_num = await _next_session_number(db, user.user_id, today)
         plan = DailyWorkoutPlan(
             user_id=user.user_id,
             plan_date=today,
+            session_number=next_num,
             focus_area=workout_name[:120],
             rationale=rationale,
             tasks=serialized_tasks,
@@ -295,14 +348,7 @@ async def activate_saved_workout(
         await db.commit()
         await db.refresh(plan)
 
-    return DailyWorkoutResponse(
-        plan_id=plan.id,
-        plan_date=plan.plan_date,
-        focus_area=plan.focus_area,
-        rationale=plan.rationale,
-        tasks=plan.tasks,
-        completed=plan.completed,
-    )
+    return _serialize_workout_plan(plan)
 
 
 async def _compute_adherence_summary(db: AsyncSession, user_id: uuid.UUID) -> str:
@@ -313,8 +359,11 @@ async def _compute_adherence_summary(db: AsyncSession, user_id: uuid.UUID) -> st
             DailyWorkoutPlan.user_id == user_id,
             DailyWorkoutPlan.plan_date >= cutoff,
         )
-        .order_by(DailyWorkoutPlan.plan_date.desc())
-        .limit(14)
+        .order_by(
+            DailyWorkoutPlan.plan_date.desc(),
+            DailyWorkoutPlan.session_number.desc(),
+        )
+        .limit(28)
     )
     rows = (await db.execute(stmt)).scalars().all()
     if not rows:
@@ -670,9 +719,14 @@ async def generate_todays_workout(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     coach: Annotated[AICoachService, Depends(get_ai_coach)],
     regenerate: bool = False,
+    new_session: bool = False,
 ) -> DailyWorkoutResponse:
     return await generate_workout_plan(
-        body=GenerateWorkoutRequest(regenerate=regenerate, session_request=None),
+        body=GenerateWorkoutRequest(
+            regenerate=regenerate,
+            new_session=new_session,
+            session_request=None,
+        ),
         user=user,
         db=db,
         coach=coach,
@@ -691,22 +745,15 @@ async def generate_workout_plan(
     coach: Annotated[AICoachService, Depends(get_ai_coach)],
 ) -> DailyWorkoutResponse:
     today = date.today()
+    existing_plans = await _get_day_plans(db, user.user_id, today)
 
-    existing_stmt = select(DailyWorkoutPlan).where(
-        DailyWorkoutPlan.user_id == user.user_id,
-        DailyWorkoutPlan.plan_date == today,
-    )
-    existing_plan = (await db.execute(existing_stmt)).scalar_one_or_none()
-
-    if existing_plan is not None and not body.regenerate and not body.session_request:
-        return DailyWorkoutResponse(
-            plan_id=existing_plan.id,
-            plan_date=existing_plan.plan_date,
-            focus_area=existing_plan.focus_area,
-            rationale=existing_plan.rationale,
-            tasks=existing_plan.tasks,
-            completed=existing_plan.completed,
-        )
+    if (
+        existing_plans
+        and not body.regenerate
+        and not body.new_session
+        and not body.session_request
+    ):
+        return _serialize_workout_plan(existing_plans[-1])
 
     profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
 
@@ -747,11 +794,9 @@ async def generate_workout_plan(
     )
 
     try:
-
         plan_output: WorkoutPlanOutput = await coach.generate_daily_workout(
             coaching_context=coaching_context
         )
-
     except Exception:
         plan_output = coach.build_fallback_workout(
             plan_date=today,
@@ -766,19 +811,22 @@ async def generate_workout_plan(
         {**task.model_dump(), "completed": False} for task in plan_output.tasks
     ]
 
-    if existing_plan is not None:
-        existing_plan.focus_area = plan_output.focus_area
-        existing_plan.rationale = plan_output.rationale
-        existing_plan.tasks = serialized_tasks
-        existing_plan.completed = False
-        flag_modified(existing_plan, "tasks")
+    if existing_plans and not body.new_session:
+        target_plan = existing_plans[-1]
+        target_plan.focus_area = plan_output.focus_area
+        target_plan.rationale = plan_output.rationale
+        target_plan.tasks = serialized_tasks
+        target_plan.completed = False
+        flag_modified(target_plan, "tasks")
         await db.commit()
-        await db.refresh(existing_plan)
-        plan = existing_plan
+        await db.refresh(target_plan)
+        plan = target_plan
     else:
+        next_num = await _next_session_number(db, user.user_id, today)
         plan = DailyWorkoutPlan(
             user_id=user.user_id,
             plan_date=today,
+            session_number=next_num,
             focus_area=plan_output.focus_area,
             rationale=plan_output.rationale,
             tasks=serialized_tasks,
@@ -788,14 +836,7 @@ async def generate_workout_plan(
         await db.commit()
         await db.refresh(plan)
 
-    return DailyWorkoutResponse(
-        plan_id=plan.id,
-        plan_date=plan.plan_date,
-        focus_area=plan.focus_area,
-        rationale=plan.rationale,
-        tasks=plan.tasks,
-        completed=plan.completed,
-    )
+    return _serialize_workout_plan(plan)
 
 
 @router.patch(
@@ -831,11 +872,4 @@ async def toggle_workout_task(
     await db.commit()
     await db.refresh(plan)
 
-    return DailyWorkoutResponse(
-        plan_id=plan.id,
-        plan_date=plan.plan_date,
-        focus_area=plan.focus_area,
-        rationale=plan.rationale,
-        tasks=plan.tasks,
-        completed=plan.completed,
-    )
+    return _serialize_workout_plan(plan)

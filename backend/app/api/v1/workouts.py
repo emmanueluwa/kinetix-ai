@@ -25,6 +25,8 @@ workout_coach_agent = Agent(
         "warm-up drills, rest intervals, and pacing/mechanics cues. "
         "If the athlete includes running/sprinting in their weekly modalities, ensure weekly programming "
         "balances sprint CNS freshness and lower-body recovery with upper/lower strength work. "
+        "When the athlete already has earlier sessions today, design this session as a complementary "
+        "session rather than repeating the same exercises or overtaxing already-worked muscles/systems. "
         "Respect all listed injuries and always set completed=false on every task."
     ),
 )
@@ -36,6 +38,8 @@ async def generate_bespoke_workout(
     latest_photo_analysis: dict[str, Any] | None = None,
     session_request: str | None = None,
     regenerate: bool = False,
+    session_number: int = 1,
+    existing_sessions_today: list[dict[str, Any]] | None = None,
 ) -> GeneratedDailyWorkout:
     equipment = (
         ", ".join(getattr(profile, "available_equipment", None) or [])
@@ -54,7 +58,23 @@ async def generate_bespoke_workout(
         f"Available Equipment & Modalities: {equipment}",
         f"Injuries / Constraints: {injuries}",
         f"Schedule: {days} days/week",
+        f"Session Number Today: {session_number}",
     ]
+
+    if existing_sessions_today:
+        prior_summaries = [
+            f"Session {item.get('session_number', idx + 1)} ({item.get('focus_area', 'Session')}): "
+            + ", ".join(
+                t.get("exercise_name", "")
+                for t in (item.get("tasks") or [])
+                if isinstance(t, dict) and t.get("exercise_name")
+            )
+            for idx, item in enumerate(existing_sessions_today)
+        ]
+        prompt_parts.append(
+            "Earlier Sessions Today (avoid repeating these movements/load):\n"
+            + "\n".join(prior_summaries)
+        )
 
     if latest_photo_analysis:
         prompt_parts.append(

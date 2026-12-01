@@ -33,7 +33,15 @@ class GeneratedDailyWorkout(BaseModel):
 
 class GenerateWorkoutRequest(BaseModel):
     regenerate: bool = Field(default=False)
+    new_session: bool = Field(default=False)
     session_request: Optional[str] = Field(default=None, max_length=500)
+
+
+class ActivateSavedWorkoutRequest(BaseModel):
+    saved_workout_id: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    new_session: bool = Field(default=True)
 
 
 class TaskCompletionPatch(BaseModel):
@@ -43,6 +51,7 @@ class TaskCompletionPatch(BaseModel):
 class DailyWorkoutResponse(BaseModel):
     id: str
     plan_date: str
+    session_number: int = Field(default=1, ge=1)
     focus_area: str
     rationale: str
     tasks: list[GeneratedWorkoutTask]

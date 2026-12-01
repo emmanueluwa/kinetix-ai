@@ -10,6 +10,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     func,
@@ -118,7 +119,15 @@ class PhysiquePhoto(Base):
 
 class DailyWorkoutPlan(Base):
     __tablename__ = "daily_workout_plans"
-    __table_args__ = (Index("ix_daily_workout_user_date", "user_id", "plan_date"),)
+    __table_args__ = (
+        Index("ix_daily_workout_user_date", "user_id", "plan_date"),
+        Index(
+            "ix_daily_workout_user_date_session",
+            "user_id",
+            "plan_date",
+            "session_number",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -129,6 +138,7 @@ class DailyWorkoutPlan(Base):
         nullable=False,
     )
     plan_date: Mapped[date] = mapped_column(Date, nullable=False)
+    session_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     focus_area: Mapped[str] = mapped_column(String(120), nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
 
