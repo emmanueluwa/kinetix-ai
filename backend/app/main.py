@@ -16,6 +16,14 @@ from app.core.config import Settings, get_settings
 from app.core.telemetry import configure_telemetry
 from app.db.models import Base, create_engine_and_sessionmaker
 
+_WEAK_SECRETS = {
+    "",
+    "change-me",
+    "change-me-to-a-secure-random-string",
+    "secret",
+    "dev-secret",
+}
+
 
 class DevTokenResponse(BaseModel):
     access_token: str
@@ -34,8 +42,20 @@ class AuthTokenResponse(BaseModel):
     email: str | None = None
 
 
+def _get_signing_key(settings: Settings) -> str:
+    secret = settings.secret_key.get_secret_value().strip()
+    if settings.app_env == "production" and (
+        len(secret) < 32 or secret in _WEAK_SECRETS
+    ):
+        raise RuntimeError(
+            "SECRET_KEY must be set to a strong random secret (>=32 chars) in production."
+        )
+    return secret
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
+    _get_signing_key(settings)
     engine, session_factory = create_engine_and_sessionmaker()
 
     @asynccontextmanager
@@ -59,7 +79,6 @@ def create_app() -> FastAPI:
                 await redis_client.aclose()
             app.state.redis = None
 
-        # Use Alembic migrations for production; create_all only in local dev
         if settings.app_env == "development":
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
@@ -121,6 +140,13 @@ def create_app() -> FastAPI:
                 detail="Invalid or expired Google ID token.",
             ) from exc
 
+        issuer = claims.get("iss")
+        if issuer not in {"accounts.google.com", "https://accounts.google.com"}:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Google token issuer.",
+            )
+
         google_sub = claims.get("sub")
         if not isinstance(google_sub, str) or not google_sub:
             raise HTTPException(
@@ -128,7 +154,7 @@ def create_app() -> FastAPI:
                 detail="Google token missing subject.",
             )
 
-        email_verified = claims.get("email_verified")
+        email_verified = claims.get("email_verified") is True
         email = (
             claims.get("email")
             if email_verified and isinstance(claims.get("email"), str)
@@ -141,10 +167,11 @@ def create_app() -> FastAPI:
             {
                 "sub": str(tenant_user_id),
                 "email": email,
+                "typ": "access",
                 "iat": now,
                 "exp": now + 3600,
             },
-            app_settings.secret_key.get_secret_value(),
+            _get_signing_key(app_settings),
             algorithm="HS256",
         )
 
@@ -169,12 +196,13 @@ def create_app() -> FastAPI:
             payload = {
                 "sub": str(resolved_user_id),
                 "email": "builder@kinetix.local",
+                "typ": "access",
                 "iat": now,
                 "exp": now + 86_400,
             }
             token = jwt.encode(
                 payload,
-                settings.secret_key.get_secret_value(),
+                _get_signing_key(settings),
                 algorithm="HS256",
             )
             return DevTokenResponse(
