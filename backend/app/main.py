@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -5,7 +7,7 @@ from contextlib import asynccontextmanager
 
 import jwt
 import redis.asyncio as redis
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
@@ -16,6 +18,8 @@ from app.core.config import Settings, get_settings
 from app.core.telemetry import configure_telemetry
 from app.db.models import Base, create_engine_and_sessionmaker
 
+logger = logging.getLogger(__name__)
+
 _WEAK_SECRETS = {
     "",
     "change-me",
@@ -23,6 +27,8 @@ _WEAK_SECRETS = {
     "secret",
     "dev-secret",
 }
+
+_GOOGLE_ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
 
 
 class DevTokenResponse(BaseModel):
@@ -45,12 +51,23 @@ class AuthTokenResponse(BaseModel):
 def _get_signing_key(settings: Settings) -> str:
     secret = settings.secret_key.get_secret_value().strip()
     if settings.app_env == "production" and (
-        len(secret) < 32 or secret in _WEAK_SECRETS
+        len(secret) < 32 or secret.lower() in _WEAK_SECRETS
     ):
         raise RuntimeError(
             "SECRET_KEY must be set to a strong random secret (>=32 chars) in production."
         )
     return secret
+
+
+def _verify_google_id_token_sync(raw_token: str, audience: str) -> dict[str, object]:
+    claims = google_id_token.verify_oauth2_token(
+        raw_token,
+        google_requests.Request(),
+        audience=audience,
+    )
+    if not isinstance(claims, dict):
+        raise ValueError("Invalid token claims payload.")
+    return claims
 
 
 def create_app() -> FastAPI:
@@ -74,10 +91,11 @@ def create_app() -> FastAPI:
             )
             await redis_client.ping()
             app.state.redis = redis_client
-        except Exception:
+        except Exception as exc:
             if redis_client is not None:
                 await redis_client.aclose()
             app.state.redis = None
+            logger.warning("Redis connection unavailable at startup: %s", exc)
 
         if settings.app_env == "development":
             async with engine.begin() as conn:
@@ -102,6 +120,18 @@ def create_app() -> FastAPI:
 
     configure_telemetry(app, settings, db_engine=engine)
 
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next) -> Response:
+        response: Response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault(
+            "Referrer-Policy", "strict-origin-when-cross-origin"
+        )
+        if request.url.path.startswith("/api/v1/auth/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
@@ -118,6 +148,7 @@ def create_app() -> FastAPI:
         tags=["auth"],
     )
     async def login_with_google(
+        request: Request,
         body: GoogleLoginRequest,
         app_settings: Settings = Depends(get_settings),
     ) -> AuthTokenResponse:
@@ -128,11 +159,18 @@ def create_app() -> FastAPI:
                 detail="Google Sign-In is not configured.",
             )
 
+        token_str = body.id_token.strip()
+        if not token_str or len(token_str) > 4096:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired Google ID token.",
+            )
+
         try:
-            claims = google_id_token.verify_oauth2_token(
-                body.id_token,
-                google_requests.Request(),
-                audience=google_client_id,
+            claims = await asyncio.to_thread(
+                _verify_google_id_token_sync,
+                token_str,
+                google_client_id,
             )
         except Exception as exc:
             raise HTTPException(
@@ -141,7 +179,7 @@ def create_app() -> FastAPI:
             ) from exc
 
         issuer = claims.get("iss")
-        if issuer not in {"accounts.google.com", "https://accounts.google.com"}:
+        if issuer not in _GOOGLE_ISSUERS:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid Google token issuer.",
@@ -168,6 +206,8 @@ def create_app() -> FastAPI:
                 "sub": str(tenant_user_id),
                 "email": email,
                 "typ": "access",
+                "iss": app_settings.app_name,
+                "aud": app_settings.app_name,
                 "iat": now,
                 "exp": now + 3600,
             },
@@ -197,6 +237,8 @@ def create_app() -> FastAPI:
                 "sub": str(resolved_user_id),
                 "email": "builder@kinetix.local",
                 "typ": "access",
+                "iss": settings.app_name,
+                "aud": settings.app_name,
                 "iat": now,
                 "exp": now + 86_400,
             }
