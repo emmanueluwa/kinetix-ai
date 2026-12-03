@@ -2,6 +2,7 @@ import uuid
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import (
     Date,
@@ -153,13 +154,54 @@ class DailyWorkoutPlan(Base):
     user: Mapped["UserProfile"] = relationship(back_populates="workout_plans")
 
 
+def _prepare_asyncpg_url_and_args(raw_url: str) -> tuple[str, dict[str, Any]]:
+    normalized = raw_url.strip()
+    if normalized.startswith("postgres://"):
+        normalized = "postgresql+asyncpg://" + normalized[len("postgres://") :]
+    elif normalized.startswith("postgresql://"):
+        normalized = "postgresql+asyncpg://" + normalized[len("postgresql://") :]
+
+    parts = urlsplit(normalized)
+    host = (parts.hostname or "").lower()
+    is_local = host in {"localhost", "127.0.0.1", "::1"}
+    is_pooler = "pooler.supabase.com" in host or parts.port == 6543
+
+    filtered_query = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k.lower() not in {"sslmode", "ssl"}
+    ]
+    clean_url = urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            parts.path,
+            urlencode(filtered_query),
+            parts.fragment,
+        )
+    )
+
+    connect_args: dict[str, Any] = {}
+    if not is_local:
+        connect_args["ssl"] = "require"
+    if is_pooler:
+        # Required when connecting through transaction-mode connection poolers
+        connect_args["statement_cache_size"] = 0
+
+    return clean_url, connect_args
+
+
 def create_engine_and_sessionmaker() -> tuple[Any, async_sessionmaker[Any]]:
     settings = get_settings()
+    db_url, connect_args = _prepare_asyncpg_url_and_args(
+        settings.database_url.get_secret_value()
+    )
     engine = create_async_engine(
-        settings.database_url.get_secret_value(),
+        db_url,
         pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=20,
+        pool_size=5,
+        max_overflow=5,
+        connect_args=connect_args,
     )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     return engine, session_factory
