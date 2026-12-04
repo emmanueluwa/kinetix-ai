@@ -5,10 +5,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text
-from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base  # adjust to your DeclarativeBase import path
+from app.db.models import Base
 
 
 class PhotoCheckIn(Base):
@@ -20,7 +21,7 @@ class PhotoCheckIn(Base):
     )
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
