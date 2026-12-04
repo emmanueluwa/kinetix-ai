@@ -1,3 +1,3 @@
-export const production = {"NEXT_PUBLIC_GOOGLE_CLIENT_ID":"1038392148805-pki6ukpe0bp1pl7bevm7v5nvqlk3cuve.apps.googleusercontent.com","NEXT_PUBLIC_API_URL":"http://localhost:8000"};
-export const development = {"NEXT_PUBLIC_GOOGLE_CLIENT_ID":"1038392148805-pki6ukpe0bp1pl7bevm7v5nvqlk3cuve.apps.googleusercontent.com","NEXT_PUBLIC_API_URL":"http://localhost:8000"};
-export const test = {"NEXT_PUBLIC_GOOGLE_CLIENT_ID":"1038392148805-pki6ukpe0bp1pl7bevm7v5nvqlk3cuve.apps.googleusercontent.com"};
+export const production = {"NEXT_PUBLIC_GOOGLE_CLIENT_ID":"662077683348-7665fnmcn7jvnjapla0gcjfsmkju00iv.apps.googleusercontent.com","NEXT_PUBLIC_API_BASE_URL":"https://kinetix-ai-4m0y.onrender.com","NEXT_PUBLIC_API_URL":"http://localhost:8000"};
+export const development = {"NEXT_PUBLIC_GOOGLE_CLIENT_ID":"1038392148805-pki6ukpe0bp1pl7bevm7v5nvqlk3cuve.apps.googleusercontent.com","NEXT_PUBLIC_API_BASE_URL":"http://localhost:8000","NEXT_PUBLIC_API_URL":"http://localhost:8000"};
+export const test = {"NEXT_PUBLIC_GOOGLE_CLIENT_ID":"1038392148805-pki6ukpe0bp1pl7bevm7v5nvqlk3cuve.apps.googleusercontent.com","NEXT_PUBLIC_API_BASE_URL":"http://localhost:8000"};

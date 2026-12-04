@@ -1,17 +1,17 @@
 import type { NextConfig } from "next";
 
-const apiOrigin =
-  process.env.NEXT_PUBLIC_API_BASE_URL ||
-  "https://your-kinetix-api.onrender.com";
+const rawApiOrigin =
+  process.env.NEXT_PUBLIC_API_BASE_URL || "https://onrender.com";
+const apiOrigin = rawApiOrigin.replace(/\/+$/, "");
 
 const contentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://accounts.google.com",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "script-src 'self' 'unsafe-inline' https://google.com",
+  "style-src 'self' 'unsafe-inline' https://googleapis.com https://google.com",
   "img-src 'self' data: blob: https:",
-  "font-src 'self' data: https://fonts.gstatic.com",
-  `connect-src 'self' ${apiOrigin} https://accounts.google.com https://*.supabase.co`,
-  "frame-src 'self' https://accounts.google.com",
+  "font-src 'self' data: https://gstatic.com",
+  `connect-src 'self' ${apiOrigin} https://google.com https://googleapis.com https://*.r2.cloudflarestorage.com https://*.supabase.co`,
+  "frame-src 'self' https://google.com",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -38,6 +38,10 @@ const nextConfig: NextConfig = {
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
+          {
+            key: "Cross-Origin-Opener-Policy",
+            value: "same-origin-allow-popups",
+          },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           {
             key: "Permissions-Policy",

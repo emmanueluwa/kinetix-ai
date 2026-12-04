@@ -1,16 +1,32 @@
+import asyncio
 import time
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
 import redis.asyncio as redis
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
 
 bearer_scheme = HTTPBearer(auto_error=True)
+
+_JWT_ALGORITHM = "HS256"
+_ACCESS_TOKEN_TTL_SECONDS = 3600  # 1 hour
+
+_WEAK_SECRETS = {
+    "",
+    "change-me",
+    "change-me-to-a-secure-random-string",
+    "secret",
+    "dev-secret",
+}
+
+_GOOGLE_ISSUERS = {"://google.com", "https://://google.com"}
 
 _SLIDING_WINDOW_LUA = """
 redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, ARGV[1])
@@ -24,6 +40,146 @@ return count
 class AuthenticatedUser(BaseModel):
     user_id: uuid.UUID
     email: str | None = None
+    jti: str | None = None
+
+
+def get_signing_key(settings: Settings) -> str:
+    """Validate and return the normalized JWT HMAC signing key."""
+    secret = settings.secret_key.get_secret_value().strip()
+    if settings.app_env == "production" and (
+        len(secret) < 32 or secret.lower() in _WEAK_SECRETS
+    ):
+        raise RuntimeError(
+            "SECRET_KEY must be set to a strong random secret (>=32 chars) in production."
+        )
+    return secret
+
+
+def create_access_token(
+    *,
+    user_id: uuid.UUID,
+    email: str | None,
+    settings: Settings,
+    expires_in_seconds: int = _ACCESS_TOKEN_TTL_SECONDS,
+) -> str:
+    """Mint a standardized Kinetix access JWT with strict claims and unique jti."""
+    now = int(time.time())
+    payload = {
+        "jti": str(uuid.uuid4()),
+        "sub": str(user_id),
+        "email": email,
+        "typ": "access",
+        "iss": settings.app_name,
+        "aud": settings.app_name,
+        "iat": now,
+        "exp": now + expires_in_seconds,
+    }
+    return jwt.encode(
+        payload,
+        get_signing_key(settings),
+        algorithm=_JWT_ALGORITHM,
+    )
+
+
+def _verify_google_id_token_sync(raw_token: str, audience: str) -> dict[str, Any]:
+    claims = google_id_token.verify_oauth2_token(
+        raw_token,
+        google_requests.Request(),
+        audience=audience,
+        clock_skew_in_seconds=10,
+    )
+    if not isinstance(claims, dict):
+        raise ValueError("Invalid token claims payload.")
+    return claims
+
+
+async def verify_google_identity(
+    raw_token: str,
+    settings: Settings,
+    redis_client: redis.Redis | None = None,
+) -> tuple[uuid.UUID, str]:
+    """Verify Google OIDC ID token, enforce single-use replay protection, and return (user_id, email)."""
+    google_client_id = (settings.google_client_id or "").strip()
+    if not google_client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Sign-In is not configured.",
+        )
+
+    token_str = raw_token.strip()
+    if not token_str or len(token_str) > 4096:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Google ID token.",
+        )
+
+    try:
+        claims = await asyncio.to_thread(
+            _verify_google_id_token_sync,
+            token_str,
+            google_client_id,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Google ID token.",
+        ) from exc
+
+    if claims.get("iss") not in _GOOGLE_ISSUERS:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google token issuer.",
+        )
+
+    google_sub = claims.get("sub")
+    if not isinstance(google_sub, str) or not google_sub:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token missing subject.",
+        )
+
+    if claims.get("email_verified") is not True or not isinstance(
+        claims.get("email"), str
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Verified Google email address is required.",
+        )
+
+    # Single-use replay protection via Google token 'jti'
+    google_jti = claims.get("jti")
+    google_exp = claims.get("exp")
+    if (
+        redis_client is not None
+        and isinstance(google_jti, str)
+        and google_jti
+        and isinstance(google_exp, (int, float))
+    ):
+        ttl = max(60, int(google_exp) - int(time.time()) + 30)
+        try:
+            was_set = await redis_client.set(
+                f"oauth:google:jti:{google_jti}",
+                "1",
+                ex=ttl,
+                nx=True,
+            )
+            if not was_set:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Google credential has already been exchanged.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            if settings.app_env == "production":
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Authentication replay protection unavailable.",
+                )
+
+    email = claims["email"].strip().lower()
+    tenant_user_id = uuid.uuid5(uuid.NAMESPACE_DNS, f"google:{google_sub}")
+    return tenant_user_id, email
 
 
 async def get_current_user(
@@ -35,75 +191,25 @@ async def get_current_user(
     try:
         payload = jwt.decode(
             token,
-            settings.secret_key.get_secret_value(),
-            algorithms=["HS256"],
-            options={"require": ["sub", "exp"]},
+            get_signing_key(settings),
+            algorithms=[_JWT_ALGORITHM],
+            audience=settings.app_name,
+            issuer=settings.app_name,
+            leeway=10,
+            options={"require": ["sub", "exp", "iat", "iss", "aud"]},
         )
+        if payload.get("typ") != "access":
+            raise jwt.InvalidTokenError("Invalid token type.")
+
         user_id = uuid.UUID(str(payload["sub"]))
         email_raw = payload.get("email")
         email = email_raw if isinstance(email_raw, str) else None
-        return AuthenticatedUser(user_id=user_id, email=email)
+        jti_raw = payload.get("jti")
+        jti = jti_raw if isinstance(jti_raw, str) else None
+        return AuthenticatedUser(user_id=user_id, email=email, jti=jti)
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired authentication token.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
-
-
-class RateLimiter:
-    """Atomic sliding-window per-user rate limiter backed by Redis."""
-
-    def __init__(self, redis_client: redis.Redis) -> None:
-        self.redis = redis_client
-
-    async def check_ai_quota(self, user_id: uuid.UUID, limit_per_minute: int) -> None:
-        key = f"ratelimit:ai:{user_id}"
-        now_ms = int(time.time() * 1000)
-        window_start_ms = now_ms - 60_000
-        member = f"{now_ms}:{uuid.uuid4().hex[:8]}"
-
-        request_count = int(
-            await self.redis.eval(
-                _SLIDING_WINDOW_LUA,
-                1,
-                key,
-                str(window_start_ms),
-                str(now_ms),
-                member,
-                "65",
-            )
-        )
-        if request_count > limit_per_minute:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"AI rate limit exceeded ({limit_per_minute} requests/minute). Try again shortly.",
-                headers={"Retry-After": "60"},
-            )
-
-
-async def enforce_ai_rate_limit(
-    request: Request,
-    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> None:
-    redis_client: redis.Redis | None = getattr(request.app.state, "redis", None)
-    if redis_client is None:
-        if settings.app_env == "production":
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Rate-limiting service unavailable.",
-            )
-        return
-
-    try:
-        limiter = RateLimiter(redis_client)
-        await limiter.check_ai_quota(user.user_id, settings.ai_rate_limit_per_minute)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        if settings.app_env == "production":
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Rate-limiting check failed.",
-            ) from exc
