@@ -125,7 +125,8 @@ async def verify_google_identity(
             detail="Invalid or expired Google ID token.",
         ) from exc
 
-    if claims.get("iss") not in _GOOGLE_ISSUERS:
+    issuer = str(claims.get("iss") or "").strip().rstrip("/")
+    if issuer not in _GOOGLE_ISSUERS:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Google token issuer.",
