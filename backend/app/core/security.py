@@ -146,7 +146,6 @@ async def verify_google_identity(
             detail="Verified Google email address is required.",
         )
 
-    # Single-use replay protection via Google token 'jti'
     google_jti = claims.get("jti")
     google_exp = claims.get("exp")
     if (
@@ -213,3 +212,61 @@ async def get_current_user(
             detail="Invalid or expired authentication token.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+
+
+class RateLimiter:
+    """Atomic sliding-window per-user rate limiter backed by Redis."""
+
+    def __init__(self, redis_client: redis.Redis) -> None:
+        self.redis = redis_client
+
+    async def check_ai_quota(self, user_id: uuid.UUID, limit_per_minute: int) -> None:
+        key = f"ratelimit:ai:{user_id}"
+        now_ms = int(time.time() * 1000)
+        window_start_ms = now_ms - 60_000
+        member = f"{now_ms}:{uuid.uuid4().hex[:8]}"
+
+        request_count = int(
+            await self.redis.eval(
+                _SLIDING_WINDOW_LUA,
+                1,
+                key,
+                str(window_start_ms),
+                str(now_ms),
+                member,
+                "65",
+            )
+        )
+        if request_count > limit_per_minute:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"AI rate limit exceeded ({limit_per_minute} requests/minute). Try again shortly.",
+                headers={"Retry-After": "60"},
+            )
+
+
+async def enforce_ai_rate_limit(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> None:
+    redis_client: redis.Redis | None = getattr(request.app.state, "redis", None)
+    if redis_client is None:
+        if settings.app_env == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate-limiting service unavailable.",
+            )
+        return
+
+    try:
+        limiter = RateLimiter(redis_client)
+        await limiter.check_ai_quota(user.user_id, settings.ai_rate_limit_per_minute)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if settings.app_env == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate-limiting check failed.",
+            ) from exc
