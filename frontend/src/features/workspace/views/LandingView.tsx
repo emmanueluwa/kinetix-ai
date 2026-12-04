@@ -41,27 +41,32 @@ export function LandingView({
   onStatusChange,
   onError,
 }: LandingViewProps) {
-  const [authSheetOpen, setAuthSheetOpen] = useState(false);
+  const [manualSheetOpen, setManualSheetOpen] = useState(false);
+  const authSheetOpen = manualSheetOpen || Boolean(errorMessage);
 
-  useEffect(() => {
+  const closeSheet = () => {
+    setManualSheetOpen(false);
     if (errorMessage) {
-      setAuthSheetOpen(true);
+      onError(null);
     }
-  }, [errorMessage]);
+  };
 
   useEffect(() => {
     if (!authSheetOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setAuthSheetOpen(false);
+        setManualSheetOpen(false);
+        if (errorMessage) {
+          onError(null);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [authSheetOpen]);
+  }, [authSheetOpen, errorMessage, onError]);
 
   const handleTokenReceived = (appToken: string, email: string | null) => {
-    setAuthSheetOpen(false);
+    setManualSheetOpen(false);
     onError(null);
     onTokenReceived(appToken, email);
   };
@@ -98,7 +103,7 @@ export function LandingView({
               type="button"
               onClick={() => {
                 onError(null);
-                setAuthSheetOpen(true);
+                setManualSheetOpen(true);
               }}
               className="rounded-full bg-zinc-100 px-4 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-white active:scale-[0.99]"
             >
@@ -130,7 +135,7 @@ export function LandingView({
               type="button"
               onClick={() => {
                 onError(null);
-                setAuthSheetOpen(true);
+                setManualSheetOpen(true);
               }}
               className="rounded-full bg-zinc-100 px-6 py-3 text-sm font-medium text-zinc-950 shadow-[0_1px_24px_rgba(255,255,255,0.12)] transition hover:bg-white active:scale-[0.99]"
             >
@@ -196,18 +201,18 @@ export function LandingView({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
-              setAuthSheetOpen(false);
+              closeSheet();
             }
           }}
         >
-          <div className="relative w-full max-w-md rounded-[28px] border border-white/[0.1] bg-[#111114] p-2 shadow-2xl">
+          <div className="relative max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[28px] border border-white/[0.1] bg-[#111114] p-2 shadow-2xl">
             <div className="flex items-center justify-between px-4 pt-3 pb-1">
               <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">
                 {statusMessage}
               </span>
               <button
                 type="button"
-                onClick={() => setAuthSheetOpen(false)}
+                onClick={closeSheet}
                 aria-label="Close sign in dialog"
                 className="rounded-full px-2.5 py-1 text-xs text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100"
               >
