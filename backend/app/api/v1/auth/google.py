@@ -1,107 +1,91 @@
-import asyncio
-import uuid
-from typing import Annotated, Any
-
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
-from google.auth.transport import requests as google_requests
-from google.oauth2 import id_token as google_id_token
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google.auth.transport import requests
+from google.oauth2 import id_token
+import jwt
 from pydantic import BaseModel
 
-from app.core.config import Settings, get_settings
-from app.core.security import create_access_token
-
-auth_router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
-
-_GOOGLE_ISSUERS = {"://google.com", "https://://google.com"}
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
-class GoogleLoginRequest(BaseModel):
+class GoogleAuthRequest(BaseModel):
     id_token: str
 
 
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
-    expires_in: int = 3600
-    user_id: uuid.UUID
-    email: str | None = None
 
 
-def _verify_google_id_token(raw_token: str, client_id: str) -> dict[str, Any]:
-    claims = google_id_token.verify_oauth2_token(
-        raw_token,
-        google_requests.Request(),
-        audience=client_id,
-        clock_skew_in_seconds=10,
+def create_access_token(user_id: str, email: str, settings) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "typ": "access",
+        "iss": settings.jwt_issuer,
+        "aud": settings.jwt_audience,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=1)).timestamp()),
+    }
+    return jwt.encode(
+        payload,
+        settings.secret_key.get_secret_value(),
+        algorithm="HS256",
     )
-    if not isinstance(claims, dict):
-        raise ValueError("Invalid token claims payload.")
-    return claims
 
 
-@auth_router.post("/google", response_model=TokenResponse)
-async def login_with_google(
-    body: GoogleLoginRequest,
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> TokenResponse:
-    google_client_id = (settings.google_client_id or "").strip()
-    if not google_client_id:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Google Sign-In is not configured.",
-        )
-
-    token_str = body.id_token.strip()
-    if not token_str or len(token_str) > 4096:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired Google ID token.",
-        )
-
+@router.post("/google", response_model=TokenResponse)
+async def google_login(body: GoogleAuthRequest, settings=Depends(get_settings)):
     try:
-        claims = await asyncio.to_thread(
-            _verify_google_id_token,
-            token_str,
-            google_client_id,
+        idinfo = id_token.verify_oauth2_token(
+            body.id_token,
+            requests.Request(),
+            settings.google_client_id,
         )
-    except Exception as exc:
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired Google ID token.",
-        ) from exc
-
-    if claims.get("iss") not in _GOOGLE_ISSUERS:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid Google token issuer.",
+            detail="Invalid Google ID token.",
         )
 
-    google_sub = claims.get("sub")
-    if not isinstance(google_sub, str) or not google_sub:
+    if not idinfo.get("email_verified"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Google token missing subject.",
+            detail="Google email is not verified.",
         )
 
-    email_verified = claims.get("email_verified") is True
-    email = (
-        claims.get("email")
-        if email_verified and isinstance(claims.get("email"), str)
-        else None
+    user = await get_or_create_user(
+        email=idinfo["email"],
+        name=idinfo.get("name"),
+        google_sub=idinfo["sub"],
     )
+    token = create_access_token(str(user.id), user.email, settings)
+    return TokenResponse(access_token=token)
 
-    tenant_user_id = uuid.uuid5(uuid.NAMESPACE_DNS, f"google:{google_sub}")
-    expires_in = 3600
-    access_token = create_access_token(
-        user_id=tenant_user_id,
-        email=email,
-        settings=settings,
-        expires_in_seconds=expires_in,
-    )
 
-    return TokenResponse(
-        access_token=access_token,
-        expires_in=expires_in,
-        user_id=tenant_user_id,
-        email=email,
-    )
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    settings=Depends(get_settings),
+):
+    if not credentials or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing authentication token.",
+        )
+    try:
+        payload = jwt.decode(
+            credentials.credentials,
+            settings.secret_key.get_secret_value(),
+            algorithms=["HS256"],
+            issuer=settings.jwt_issuer,
+            audience=settings.jwt_audience,
+        )
+    except jwt.PyJWTError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token.",
+        )
+    return payload

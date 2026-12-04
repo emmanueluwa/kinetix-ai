@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
 
-bearer_scheme = HTTPBearer(auto_error=True)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 _JWT_ALGORITHM = "HS256"
 _ACCESS_TOKEN_TTL_SECONDS = 3600  # 1 hour
@@ -26,7 +26,7 @@ _WEAK_SECRETS = {
     "dev-secret",
 }
 
-_GOOGLE_ISSUERS = {"://google.com", "https://://google.com"}
+_GOOGLE_ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
 
 _SLIDING_WINDOW_LUA = """
 redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, ARGV[1])
@@ -182,12 +182,38 @@ async def verify_google_identity(
     return tenant_user_id, email
 
 
+def _extract_raw_token(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+    settings: Settings,
+) -> str | None:
+    if (
+        credentials
+        and credentials.scheme.lower() == "bearer"
+        and credentials.credentials
+    ):
+        return credentials.credentials.strip()
+    cookie_name = getattr(settings, "session_cookie_name", "kinetix_session")
+    cookie_val = request.cookies.get(cookie_name)
+    if isinstance(cookie_val, str) and cookie_val.strip():
+        return cookie_val.strip()
+    return None
+
+
 async def get_current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(bearer_scheme)],
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AuthenticatedUser:
-    """Verify JWT Bearer token and extract tenant user_id."""
-    token = credentials.credentials
+    """Verify JWT from Authorization Bearer header or session cookie and extract tenant user_id."""
+    token = _extract_raw_token(request, credentials, settings)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing authentication token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     try:
         payload = jwt.decode(
             token,

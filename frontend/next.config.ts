@@ -1,17 +1,18 @@
 import type { NextConfig } from "next";
 
 const rawApiOrigin =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "https://onrender.com";
+  process.env.NEXT_PUBLIC_API_BASE_URL ||
+  "https://kinetix-ai-4m0y.onrender.com";
 const apiOrigin = rawApiOrigin.replace(/\/+$/, "");
 
 const contentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://google.com",
-  "style-src 'self' 'unsafe-inline' https://googleapis.com https://google.com",
+  "script-src 'self' 'unsafe-inline' https://accounts.google.com https://apis.google.com",
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com https://fonts.googleapis.com",
   "img-src 'self' data: blob: https:",
-  "font-src 'self' data: https://gstatic.com",
-  `connect-src 'self' ${apiOrigin} https://google.com https://googleapis.com https://*.r2.cloudflarestorage.com https://*.supabase.co`,
-  "frame-src 'self' https://google.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  `connect-src 'self' ${apiOrigin} https://accounts.google.com https://oauth2.googleapis.com https://*.r2.cloudflarestorage.com https://*.supabase.co`,
+  "frame-src 'self' https://accounts.google.com",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

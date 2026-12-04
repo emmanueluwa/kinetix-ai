@@ -56,6 +56,16 @@ function getInitialStoredSession(): {
   return { token: token || null, email: email || null };
 }
 
+function disableGoogleAutoSelect(): void {
+  if (typeof window === "undefined") return;
+  const googleAccounts = (
+    window as unknown as {
+      google?: { accounts?: { id?: { disableAutoSelect?: () => void } } };
+    }
+  ).google?.accounts?.id;
+  googleAccounts?.disableAutoSelect?.();
+}
+
 export function useKinetixWorkspace() {
   const [token, setToken] = useState<string | null>(
     () => getInitialStoredSession().token,
@@ -113,7 +123,8 @@ export function useKinetixWorkspace() {
         hasVerifiedSessionRef.current &&
         typeof reason === "string" &&
         reason.trim().length > 0 &&
-        !/invalid or expired authentication token/i.test(reason);
+        !/invalid or expired authentication token/i.test(reason) &&
+        !/missing authentication token/i.test(reason);
 
       clearWorkspaceState(
         "Ready",
@@ -206,12 +217,11 @@ export function useKinetixWorkspace() {
   useEffect(() => {
     if (didInitialHydrateRef.current) return;
     didInitialHydrateRef.current = true;
-    if (!token) return;
 
     let cancelled = false;
     void (async () => {
       if (cancelled) return;
-      await refreshProfileAndHistory(token, "desc");
+      await refreshProfileAndHistory(token ?? "", "desc");
     })();
 
     return () => {
@@ -226,7 +236,9 @@ export function useKinetixWorkspace() {
 
       if (!cleaned) {
         writeStoredSession(null, null);
+        disableGoogleAutoSelect();
         clearWorkspaceState("Signed out", null);
+        void api.logout();
         return;
       }
 
@@ -251,20 +263,16 @@ export function useKinetixWorkspace() {
   const handleOrderChange = useCallback(
     async (nextOrder: SortDirection) => {
       setOrder(nextOrder);
-      if (token) {
-        await loadHistory(token, nextOrder);
-      }
+      await refreshProfileAndHistory(token ?? "", nextOrder);
     },
-    [loadHistory, token],
+    [refreshProfileAndHistory, token],
   );
 
   const handlePhotoDeleted = useCallback(
     async (deletedPhotoId: string) => {
       setCheckins((prev) => prev.filter((item) => item.id !== deletedPhotoId));
       setTotalCount((prev) => Math.max(0, prev - 1));
-      if (token) {
-        await refreshProfileAndHistory(token, order);
-      }
+      await refreshProfileAndHistory(token ?? "", order);
     },
     [order, refreshProfileAndHistory, token],
   );
@@ -274,11 +282,10 @@ export function useKinetixWorkspace() {
       item: SavedWorkoutPreference,
       options: { newSession?: boolean } = {},
     ) => {
-      if (!token) return;
       setErrorMessage(null);
       setStatusMessage(`Loading "${item.name}"...`);
       try {
-        const plan = await api.activateSavedWorkout(token, {
+        const plan = await api.activateSavedWorkout(token ?? "", {
           saved_workout_id: item.id,
           name: item.name,
           description: item.description,
@@ -303,11 +310,11 @@ export function useKinetixWorkspace() {
 
   const handleDeleteScheduledWorkout = useCallback(
     async (planId: string) => {
-      if (!token || !planId.trim()) return;
+      if (!planId.trim()) return;
       setErrorMessage(null);
       setStatusMessage("Removing session...");
       try {
-        await api.deleteWorkout(token, planId);
+        await api.deleteWorkout(token ?? "", planId);
         const remaining = todayWorkouts.filter(
           (item) => (item.plan_id ?? item.id) !== planId,
         );
@@ -338,11 +345,14 @@ export function useKinetixWorkspace() {
 
   const handleDeleteSavedWorkout = useCallback(
     async (workoutId: string) => {
-      if (!token || !workoutId.trim()) return;
+      if (!workoutId.trim()) return;
       setErrorMessage(null);
       setStatusMessage("Removing saved workout...");
       try {
-        const updatedProfile = await api.deleteSavedWorkout(token, workoutId);
+        const updatedProfile = await api.deleteSavedWorkout(
+          token ?? "",
+          workoutId,
+        );
         setProfile(updatedProfile);
         const nextSaved = loadSavedWorkouts(
           updatedProfile.user_id,

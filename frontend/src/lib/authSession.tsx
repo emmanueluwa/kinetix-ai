@@ -1,4 +1,4 @@
-// frontend/src/lib/authSession.ts
+// frontend/src/lib/authSession.tsx
 const SESSION_TOKEN_KEY = "kinetix_session_token";
 const SESSION_EMAIL_KEY = "kinetix_session_email";
 
@@ -7,16 +7,18 @@ type UnauthorizedHandler = (reason: string) => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 let handlingUnauthorized = false;
 
+export interface StoredSession {
+  token: string | null;
+  email: string | null;
+}
+
 export function registerUnauthorizedHandler(
   handler: UnauthorizedHandler | null,
 ): void {
   unauthorizedHandler = handler;
 }
 
-export function readStoredSession(): {
-  token: string | null;
-  email: string | null;
-} {
+export function readStoredSession(): StoredSession {
   if (typeof window === "undefined") {
     return { token: null, email: null };
   }
@@ -34,19 +36,25 @@ export function writeStoredSession(
   if (typeof window === "undefined") return;
   handlingUnauthorized = false;
 
-  const cleaned = token?.trim() ?? "";
-  if (!cleaned) {
+  const cleanedToken = token?.trim() ?? "";
+  if (!cleanedToken) {
     window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
     window.sessionStorage.removeItem(SESSION_EMAIL_KEY);
     return;
   }
 
-  window.sessionStorage.setItem(SESSION_TOKEN_KEY, cleaned);
-  if (email) {
-    window.sessionStorage.setItem(SESSION_EMAIL_KEY, email);
+  window.sessionStorage.setItem(SESSION_TOKEN_KEY, cleanedToken);
+
+  const cleanedEmail = email?.trim() ?? "";
+  if (cleanedEmail) {
+    window.sessionStorage.setItem(SESSION_EMAIL_KEY, cleanedEmail);
   } else {
     window.sessionStorage.removeItem(SESSION_EMAIL_KEY);
   }
+}
+
+export function clearStoredSession(): void {
+  writeStoredSession(null, null);
 }
 
 export function notifyUnauthorized(
@@ -55,5 +63,6 @@ export function notifyUnauthorized(
   if (handlingUnauthorized) return;
   handlingUnauthorized = true;
   writeStoredSession(null, null);
+  handlingUnauthorized = true;
   unauthorizedHandler?.(detail);
 }

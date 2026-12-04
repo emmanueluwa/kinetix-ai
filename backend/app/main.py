@@ -40,6 +40,26 @@ class AuthTokenResponse(BaseModel):
     email: str | None = None
 
 
+class LogoutResponse(BaseModel):
+    status: str = "logged_out"
+
+
+def _cookie_params(request: Request, app_settings: Settings) -> dict[str, object]:
+    cookie_name = getattr(app_settings, "session_cookie_name", "kinetix_session")
+    cookie_samesite = getattr(app_settings, "session_cookie_samesite", "none")
+    cookie_domain = getattr(app_settings, "session_cookie_domain", None)
+    is_https = request.url.scheme == "https" or app_settings.app_env != "development"
+    secure = True if cookie_samesite == "none" else is_https
+    return {
+        "key": cookie_name,
+        "path": "/",
+        "domain": cookie_domain,
+        "secure": secure,
+        "httponly": True,
+        "samesite": cookie_samesite,
+    }
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     get_signing_key(settings)
@@ -110,8 +130,6 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
 
-    app.include_router(v1_router)
-
     @app.post(
         "/api/v1/auth/google",
         response_model=AuthTokenResponse,
@@ -119,24 +137,61 @@ def create_app() -> FastAPI:
     )
     async def login_with_google(
         body: GoogleLoginRequest,
+        request: Request,
+        response: Response,
         app_settings: Annotated[Settings, Depends(get_settings)],
     ) -> AuthTokenResponse:
+        redis_client: redis.Redis | None = getattr(request.app.state, "redis", None)
         tenant_user_id, email = await verify_google_identity(
-            body.id_token, app_settings
+            body.id_token,
+            app_settings,
+            redis_client=redis_client,
         )
-        expires_in = 3600
+        expires_in = getattr(app_settings, "access_token_expire_minutes", 60) * 60
         access_token = create_access_token(
             user_id=tenant_user_id,
             email=email,
             settings=app_settings,
             expires_in_seconds=expires_in,
         )
+
+        cookie_cfg = _cookie_params(request, app_settings)
+        response.set_cookie(
+            value=access_token,
+            max_age=expires_in,
+            expires=expires_in,
+            **cookie_cfg,  # type: ignore[arg-type]
+        )
+
         return AuthTokenResponse(
             access_token=access_token,
             expires_in=expires_in,
             user_id=tenant_user_id,
             email=email,
         )
+
+    @app.post(
+        "/api/v1/auth/logout",
+        response_model=LogoutResponse,
+        tags=["auth"],
+    )
+    async def logout(
+        request: Request,
+        response: Response,
+        app_settings: Annotated[Settings, Depends(get_settings)],
+    ) -> LogoutResponse:
+        cookie_cfg = _cookie_params(request, app_settings)
+        response.delete_cookie(
+            key=str(cookie_cfg["key"]),
+            path=str(cookie_cfg["path"]),
+            domain=cookie_cfg["domain"],  # type: ignore[arg-type]
+            secure=bool(cookie_cfg["secure"]),
+            httponly=bool(cookie_cfg["httponly"]),
+            samesite=cookie_cfg["samesite"],  # type: ignore[arg-type]
+        )
+        return LogoutResponse()
+
+    app.include_router(v1_router)
 
     @app.get("/health", tags=["system"])
     async def healthcheck() -> dict[str, str]:

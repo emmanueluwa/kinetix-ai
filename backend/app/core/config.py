@@ -50,8 +50,16 @@ class Settings(BaseSettings):
     xai_api_key: SecretStr | None = Field(default=None)
     xai_model: str = Field(default="grok-4.7")
     ai_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
-    # Google Sign-In (OIDC ID Token verification)
+
+    # Google Sign-In (OIDC ID Token verification) & Session JWTs
     google_client_id: str | None = None
+    jwt_algorithm: str = "HS256"
+    jwt_issuer: str = "kinetix-api"
+    jwt_audience: str = "kinetix-client"
+    access_token_expire_minutes: int = Field(default=60, ge=5, le=1440)
+    session_cookie_name: str = "kinetix_session"
+    session_cookie_domain: str | None = None
+    session_cookie_samesite: Literal["lax", "strict", "none"] = "none"
 
     @field_validator("allowed_origins", mode="before")
     @classmethod
@@ -66,6 +74,13 @@ class Settings(BaseSettings):
                 str(item).strip().rstrip("/") for item in value if str(item).strip()
             ]
         return ["http://localhost:3000"]
+
+    @field_validator("session_cookie_samesite", mode="before")
+    @classmethod
+    def _normalize_cookie_samesite(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
     @model_validator(mode="after")
     def _validate_production_safety(self) -> "Settings":

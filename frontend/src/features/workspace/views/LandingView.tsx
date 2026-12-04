@@ -20,6 +20,15 @@ export function LandingView({
   onStatusChange,
   onError,
 }: LandingViewProps) {
+  const handleTokenReceived = (appToken: string, email: string | null) => {
+    onError(null);
+    onTokenReceived(appToken, email);
+  };
+
+  const handleStatusChange = (msg: string) => {
+    onStatusChange(msg);
+  };
+
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100">
       <header className="border-b border-zinc-800/70 bg-[#09090b]/85 backdrop-blur-xl">
@@ -27,7 +36,7 @@ export function LandingView({
           <span className="text-base font-semibold tracking-tight text-zinc-100">
             Kinetix
           </span>
-          <span className="text-xs font-mono text-zinc-500">
+          <span aria-live="polite" className="text-xs font-mono text-zinc-500">
             {statusMessage}
           </span>
         </div>
@@ -85,8 +94,8 @@ export function LandingView({
         <section className="max-w-xl space-y-4">
           <GoogleSignInCard
             signedInEmail={signedInEmail}
-            onTokenReceived={onTokenReceived}
-            onStatusChange={onStatusChange}
+            onTokenReceived={handleTokenReceived}
+            onStatusChange={handleStatusChange}
             onError={onError}
           />
 

@@ -126,6 +126,7 @@ export async function issueDevToken(userId?: string): Promise<string> {
   const response = await fetch(`${API_BASE_URL}/api/v1/auth/dev-token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     body: JSON.stringify(userId ? { user_id: userId } : {}),
   });
   if (!response.ok) {
@@ -374,20 +375,17 @@ async function handleFailedResponse(response: Response): Promise<never> {
   throw new Error(detail);
 }
 
-async function authedFetch(
+export async function authedFetch(
   path: string,
   token: string,
   init: RequestInit = {},
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<Response> {
   const trimmedToken = token.trim();
-  if (!trimmedToken) {
-    notifyUnauthorized("Missing authentication token.");
-    throw new UnauthorizedError("Missing authentication token.");
-  }
-
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${trimmedToken}`);
+  if (trimmedToken && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${trimmedToken}`);
+  }
   if (
     init.body &&
     !(init.body instanceof FormData) &&
@@ -402,6 +400,7 @@ async function authedFetch(
       ...init,
       headers,
       cache: "no-store",
+      credentials: init.credentials ?? "include",
       signal: init.signal ?? AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
@@ -421,7 +420,7 @@ export interface ActivateSavedWorkoutInput {
   new_session?: boolean;
 }
 
-async function activateSavedWorkout(
+export async function activateSavedWorkout(
   token: string,
   payload: ActivateSavedWorkoutInput,
 ): Promise<DailyWorkout> {
@@ -440,6 +439,18 @@ async function activateSavedWorkout(
   return response.json() as Promise<DailyWorkout>;
 }
 
+export async function logout(): Promise<void> {
+  try {
+    await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    // Ignore network errors during logout; local session state is cleared regardless
+  }
+}
+
 export const api = {
   issueDevToken,
   getProfile,
@@ -455,4 +466,5 @@ export const api = {
   patchWorkoutTask,
   authedFetch,
   activateSavedWorkout,
+  logout,
 };
