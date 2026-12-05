@@ -114,13 +114,20 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           APP_ENV: production
-          SECRET_KEY: ${{ secrets.SECRET_KEY || 'ci-migration-placeholder-secret-key-123456' }}
-          REDIS_URL: ${{ secrets.REDIS_URL || 'redis://localhost:6379/0' }}
-          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL || 'https://example.r2.cloudflarestorage.com' }}
-          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID || 'ci-placeholder-key' }}
-          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY || 'ci-placeholder-secret' }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || 'ci-placeholder-gemini-key' }}
-        run: uv run alembic upgrade head
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          export SECRET_KEY="${SECRET_KEY:-ci-migration-placeholder-secret-key-123456}"
+          export REDIS_URL="${REDIS_URL:-redis://localhost:6379/0}"
+          export S3_ENDPOINT_URL="${S3_ENDPOINT_URL:-https://example.r2.cloudflarestorage.com}"
+          export S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID:-ci-placeholder-key}"
+          export S3_SECRET_ACCESS_KEY="${S3_SECRET_ACCESS_KEY:-ci-placeholder-secret}"
+          export GEMINI_API_KEY="${GEMINI_API_KEY:-ci-placeholder-gemini-key}"
+          uv run alembic upgrade head
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
