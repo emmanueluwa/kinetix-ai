@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -138,32 +139,35 @@ class _FakeAsyncSession:
         requires_ai_analysis = "ai_analysis IS NOT NULL" in stmt_str
 
         if col_desc is PhysiquePhoto:
-            items = [
+            photo_items: list[PhysiquePhoto] = [
                 p
                 for p in self._store.photos.values()
                 if (str(p.user_id) in bound_values or p.user_id.hex in bound_values or str(p.user_id) in stmt_str)
                 and (not requires_ai_analysis or p.ai_analysis is not None)
             ]
-            items.sort(key=lambda p: p.created_at or datetime.min.replace(tzinfo=UTC))
+            photo_items.sort(key=lambda p: p.created_at or datetime.min.replace(tzinfo=UTC))
             if "DESC" in stmt_str.upper():
-                items.reverse()
-            return _FakeExecuteResult(items)
+                photo_items.reverse()
+            return _FakeExecuteResult(photo_items)
 
         if col_desc is DailyWorkoutPlan:
-            items = [
+            plan_items: list[DailyWorkoutPlan] = [
                 w
                 for w in self._store.plans.values()
                 if (str(w.user_id) in bound_values or w.user_id.hex in bound_values or str(w.user_id) in stmt_str)
             ]
-            items.sort(key=lambda w: w.plan_date, reverse=True)
-            max_session_num = max((int(getattr(w, "session_number", 0) or 0) for w in items), default=0)
-            return _FakeExecuteResult(items, scalar_value=max_session_num)
+            plan_items.sort(key=lambda w: w.plan_date, reverse=True)
+            max_session_num = max(
+                (int(getattr(w, "session_number", 0) or 0) for w in plan_items),
+                default=0,
+            )
+            return _FakeExecuteResult(plan_items, scalar_value=max_session_num)
 
         return _FakeExecuteResult([], scalar_value=0)
 
 
 @pytest.fixture
-def session_factory():
+def session_factory() -> Callable[[], _FakeAsyncSession]:
     store = _InMemoryStore()
 
     def _factory() -> _FakeAsyncSession:
@@ -270,7 +274,7 @@ def _build_test_app(
     app = FastAPI()
     app.include_router(v1_router)
 
-    async def _override_db():
+    async def _override_db() -> AsyncIterator[Any]:
         async with session_factory() as session:
             yield session
 
@@ -283,12 +287,22 @@ def _build_test_app(
 
 
 @pytest_asyncio.fixture
-async def _async_test_context(session_factory, fake_storage, fake_normalizer, fake_coach):
+async def _async_test_context(
+    session_factory: Callable[[], _FakeAsyncSession],
+    fake_storage: MagicMock,
+    fake_normalizer: MagicMock,
+    fake_coach: MagicMock,
+) -> tuple[Callable[[], _FakeAsyncSession], MagicMock, MagicMock, MagicMock]:
     return session_factory, fake_storage, fake_normalizer, fake_coach
 
 
 @pytest.mark.asyncio
-async def test_photo_process_history_and_tenant_isolation(session_factory, fake_storage, fake_normalizer, fake_coach):
+async def test_photo_process_history_and_tenant_isolation(
+    session_factory: Callable[[], _FakeAsyncSession],
+    fake_storage: MagicMock,
+    fake_normalizer: MagicMock,
+    fake_coach: MagicMock,
+) -> None:
     user_a = AuthenticatedUser(user_id=uuid.uuid4())
     user_b = AuthenticatedUser(user_id=uuid.uuid4())
 
@@ -334,7 +348,12 @@ async def test_photo_process_history_and_tenant_isolation(session_factory, fake_
 
 
 @pytest.mark.asyncio
-async def test_photo_process_uses_fallback_when_vlm_fails(session_factory, fake_storage, fake_normalizer, fake_coach):
+async def test_photo_process_uses_fallback_when_vlm_fails(
+    session_factory: Callable[[], _FakeAsyncSession],
+    fake_storage: MagicMock,
+    fake_normalizer: MagicMock,
+    fake_coach: MagicMock,
+) -> None:
     user = AuthenticatedUser(user_id=uuid.uuid4())
     fake_coach.evaluate_checkin.side_effect = RuntimeError("Upstream VLM timeout")
     app = _build_test_app(session_factory, user, fake_storage, fake_normalizer, fake_coach)
@@ -353,8 +372,11 @@ async def test_photo_process_uses_fallback_when_vlm_fails(session_factory, fake_
 
 @pytest.mark.asyncio
 async def test_workout_generate_injects_latest_assessment_and_adherence(
-    session_factory, fake_storage, fake_normalizer, fake_coach
-):
+    session_factory: Callable[[], _FakeAsyncSession],
+    fake_storage: MagicMock,
+    fake_normalizer: MagicMock,
+    fake_coach: MagicMock,
+) -> None:
     user = AuthenticatedUser(user_id=uuid.uuid4())
 
     async with session_factory() as db:
@@ -419,8 +441,11 @@ async def test_workout_generate_injects_latest_assessment_and_adherence(
 
 @pytest.mark.asyncio
 async def test_profile_saved_workouts_persist_and_inject_into_workout_generation(
-    session_factory, fake_storage, fake_normalizer, fake_coach
-):
+    session_factory: Callable[[], _FakeAsyncSession],
+    fake_storage: MagicMock,
+    fake_normalizer: MagicMock,
+    fake_coach: MagicMock,
+) -> None:
     user = AuthenticatedUser(user_id=uuid.uuid4())
     app = _build_test_app(session_factory, user, fake_storage, fake_normalizer, fake_coach)
 

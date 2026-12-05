@@ -23,6 +23,7 @@ You can run the full stack locally with Docker or deploy it directly to cloud in
 - Cloudflare R2 / S3 (Presigned direct image uploads with EXIF stripping)
 - Pydantic Logfire (OpenTelemetry distributed tracing & LLM cost/latency monitoring)
 - Docker & uv (Reproducible multi-stage container builds)
+- Valkey (Rate limiting)
 
 ### How it works
 

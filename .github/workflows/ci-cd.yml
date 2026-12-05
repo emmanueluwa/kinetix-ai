@@ -15,11 +15,25 @@ permissions:
 
 jobs:
   backend-ci:
-    name: Backend Lint, Typecheck & Tests
+    name: Backend Lint, Typecheck, Migration Check & Tests
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: kinetix_ci
+          POSTGRES_PASSWORD: kinetix_ci_password
+          POSTGRES_DB: kinetix_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,8 +72,20 @@ jobs:
           GEMINI_API_KEY: "ci-test-gemini-key"
         run: uv run pytest
 
-      - name: Verify single Alembic head
-        run: uv run alembic heads
+      - name: Verify single Alembic head, upgrade on Postgres, and schema drift check
+        env:
+          APP_ENV: "development"
+          SECRET_KEY: "ci-test-secret-key-at-least-32-chars-long"
+          DATABASE_URL: "postgresql+asyncpg://kinetix_ci:kinetix_ci_password@localhost:5432/kinetix_ci?sslmode=disable"
+          REDIS_URL: "redis://localhost:6379/0"
+          S3_ENDPOINT_URL: "https://example.r2.cloudflarestorage.com"
+          S3_ACCESS_KEY_ID: "ci-test-access-key"
+          S3_SECRET_ACCESS_KEY: "ci-test-secret-key"
+          GEMINI_API_KEY: "ci-test-gemini-key"
+        run: |
+          uv run alembic heads
+          uv run alembic upgrade head
+          uv run alembic check
 
   frontend-ci:
     name: Frontend Lint, Typecheck & Build

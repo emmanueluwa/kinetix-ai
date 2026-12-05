@@ -2,9 +2,9 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Any, cast
 
-import redis.asyncio as redis
+import valkey.asyncio as valkey
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -70,22 +70,29 @@ def create_app() -> FastAPI:
         app.state.db_engine = engine
         app.state.session_factory = session_factory
 
-        redis_client: redis.Redis | None = None
+        valkey_client: valkey.Valkey | None = None
         try:
-            redis_client = redis.from_url(
-                settings.redis_url.get_secret_value(),
-                encoding="utf-8",
-                decode_responses=True,
-                socket_connect_timeout=2.0,
-                socket_timeout=2.0,
+            from_url_fn = cast(Any, valkey.from_url)
+            valkey_client = cast(
+                valkey.Valkey,
+                from_url_fn(
+                    settings.effective_valkey_url.get_secret_value(),
+                    encoding="utf-8",
+                    decode_responses=True,
+                    socket_connect_timeout=settings.valkey_socket_connect_timeout,
+                    socket_timeout=settings.valkey_socket_timeout,
+                    health_check_interval=settings.valkey_health_check_interval,
+                ),
             )
-            await redis_client.ping()
-            app.state.redis = redis_client
+            await valkey_client.ping()
+            app.state.valkey = valkey_client
+            app.state.redis = valkey_client
         except Exception as exc:
-            if redis_client is not None:
-                await redis_client.aclose()
+            if valkey_client is not None:
+                await valkey_client.aclose()
+            app.state.valkey = None
             app.state.redis = None
-            logger.warning("Redis connection unavailable at startup: %s", exc)
+            logger.warning("Valkey connection unavailable at startup: %s", exc)
 
         if settings.app_env == "development":
             async with engine.begin() as conn:
@@ -93,8 +100,9 @@ def create_app() -> FastAPI:
 
         yield
 
-        if app.state.redis is not None:
-            await app.state.redis.aclose()
+        active_client: valkey.Valkey | None = getattr(app.state, "valkey", None) or getattr(app.state, "redis", None)
+        if active_client is not None:
+            await active_client.aclose()
         await engine.dispose()
 
     is_prod = settings.app_env == "production"
@@ -142,11 +150,13 @@ def create_app() -> FastAPI:
         response: Response,
         app_settings: Annotated[Settings, Depends(get_settings)],
     ) -> AuthTokenResponse:
-        redis_client: redis.Redis | None = getattr(request.app.state, "redis", None)
+        valkey_client: valkey.Valkey | None = getattr(request.app.state, "valkey", None) or getattr(
+            request.app.state, "redis", None
+        )
         tenant_user_id, email = await verify_google_identity(
             body.id_token,
             app_settings,
-            redis_client=redis_client,
+            redis_client=valkey_client,
         )
         expires_in = getattr(app_settings, "access_token_expire_minutes", 60) * 60
         access_token = create_access_token(

@@ -138,19 +138,35 @@ class DailyWorkoutPlan(Base):
 
 def _prepare_asyncpg_url_and_args(raw_url: str) -> tuple[str, dict[str, Any]]:
     normalized = raw_url.strip()
+    if not normalized:
+        raise ValueError("DATABASE_URL must not be empty")
+
     if normalized.startswith("postgres://"):
         normalized = "postgresql+asyncpg://" + normalized[len("postgres://") :]
     elif normalized.startswith("postgresql://"):
         normalized = "postgresql+asyncpg://" + normalized[len("postgresql://") :]
 
     parts = urlsplit(normalized)
+    if parts.scheme != "postgresql+asyncpg":
+        raise ValueError(
+            f"Unsupported DATABASE_URL scheme '{parts.scheme}'; expected postgresql://, postgres://, or postgresql+asyncpg://"
+        )
+
     host = (parts.hostname or "").lower()
     is_local = host in {"localhost", "127.0.0.1", "::1"}
     is_pooler = "pooler.supabase.com" in host or parts.port == 6543
 
-    filtered_query = [
-        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in {"sslmode", "ssl"}
-    ]
+    ssl_disabled = False
+    filtered_query: list[tuple[str, str]] = []
+    for k, v in parse_qsl(parts.query, keep_blank_values=True):
+        key_lower = k.lower()
+        val_lower = v.strip().lower()
+        if key_lower in {"sslmode", "ssl"}:
+            if val_lower in {"disable", "false", "0", "off", "allow"}:
+                ssl_disabled = True
+            continue
+        filtered_query.append((k, v))
+
     clean_url = urlunsplit(
         (
             parts.scheme,
@@ -162,7 +178,7 @@ def _prepare_asyncpg_url_and_args(raw_url: str) -> tuple[str, dict[str, Any]]:
     )
 
     connect_args: dict[str, Any] = {}
-    if not is_local:
+    if not is_local and not ssl_disabled:
         connect_args["ssl"] = "require"
     if is_pooler:
         # Required when connecting through transaction-mode connection poolers

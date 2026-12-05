@@ -22,9 +22,13 @@ class Settings(BaseSettings):
     # CORS Origins (comma-separated in env or list)
     allowed_origins: list[str] = ["http://localhost:3000"]
 
-    # Database & Cache
+    # Database & Cache (Valkey primary, Redis URL accepted for backward compatibility)
     database_url: SecretStr
-    redis_url: SecretStr
+    valkey_url: SecretStr | None = Field(default=None)
+    redis_url: SecretStr | None = Field(default=None)
+    valkey_socket_connect_timeout: float = Field(default=2.0, ge=0.2, le=30.0)
+    valkey_socket_timeout: float = Field(default=2.0, ge=0.2, le=30.0)
+    valkey_health_check_interval: int = Field(default=30, ge=5, le=300)
 
     # Object Storage (Cloudflare R2 / AWS S3)
     s3_endpoint_url: str
@@ -61,6 +65,13 @@ class Settings(BaseSettings):
     session_cookie_domain: str | None = None
     session_cookie_samesite: Literal["lax", "strict", "none"] = "none"
 
+    @property
+    def effective_valkey_url(self) -> SecretStr:
+        resolved = self.valkey_url or self.redis_url
+        if resolved is None:
+            raise ValueError("Either VALKEY_URL or REDIS_URL must be configured.")
+        return resolved
+
     @field_validator("allowed_origins", mode="before")
     @classmethod
     def _parse_allowed_origins(cls, value: Any) -> list[str]:
@@ -79,7 +90,12 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def _validate_production_safety(self) -> "Settings":
+    def _validate_settings(self) -> "Settings":
+        has_valkey = bool(self.valkey_url and self.valkey_url.get_secret_value().strip())
+        has_redis = bool(self.redis_url and self.redis_url.get_secret_value().strip())
+        if not has_valkey and not has_redis:
+            raise ValueError("VALKEY_URL (or REDIS_URL) must be set and non-empty.")
+
         if self.app_env == "production":
             if self.debug:
                 raise ValueError("DEBUG must be false in production.")

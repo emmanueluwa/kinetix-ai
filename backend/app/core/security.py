@@ -1,10 +1,11 @@
 import asyncio
 import time
 import uuid
-from typing import Annotated, Any
+from collections.abc import Awaitable
+from typing import Annotated, Any, cast
 
 import jwt
-import redis.asyncio as redis
+import valkey.asyncio as valkey
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.transport import requests as google_requests
@@ -93,7 +94,7 @@ def _verify_google_id_token_sync(raw_token: str, audience: str) -> dict[str, Any
 async def verify_google_identity(
     raw_token: str,
     settings: Settings,
-    redis_client: redis.Redis | None = None,
+    redis_client: valkey.Valkey | None = None,
 ) -> tuple[uuid.UUID, str]:
     """Verify Google OIDC ID token, enforce single-use replay protection, and return (user_id, email)."""
     google_client_id = (settings.google_client_id or "").strip()
@@ -228,10 +229,10 @@ async def get_current_user(
 
 
 class RateLimiter:
-    """Atomic sliding-window per-user rate limiter backed by Redis."""
+    """Atomic sliding-window per-user rate limiter backed by Valkey."""
 
-    def __init__(self, redis_client: redis.Redis) -> None:
-        self.redis = redis_client
+    def __init__(self, valkey_client: valkey.Valkey) -> None:
+        self.valkey = valkey_client
 
     async def check_ai_quota(self, user_id: uuid.UUID, limit_per_minute: int) -> None:
         key = f"ratelimit:ai:{user_id}"
@@ -239,8 +240,9 @@ class RateLimiter:
         window_start_ms = now_ms - 60_000
         member = f"{now_ms}:{uuid.uuid4().hex[:8]}"
 
-        request_count = int(
-            await self.redis.eval(
+        eval_coro = cast(
+            Awaitable[Any],
+            self.valkey.eval(
                 _SLIDING_WINDOW_LUA,
                 1,
                 key,
@@ -248,8 +250,9 @@ class RateLimiter:
                 str(now_ms),
                 member,
                 "65",
-            )
+            ),
         )
+        request_count = int(await eval_coro)
         if request_count > limit_per_minute:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -263,8 +266,10 @@ async def enforce_ai_rate_limit(
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> None:
-    redis_client: redis.Redis | None = getattr(request.app.state, "redis", None)
-    if redis_client is None:
+    valkey_client: valkey.Valkey | None = getattr(request.app.state, "valkey", None)
+    if valkey_client is None:
+        valkey_client = getattr(request.app.state, "redis", None)
+    if valkey_client is None:
         if settings.app_env == "production":
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -273,7 +278,7 @@ async def enforce_ai_rate_limit(
         return
 
     try:
-        limiter = RateLimiter(redis_client)
+        limiter = RateLimiter(valkey_client)
         await limiter.check_ai_quota(user.user_id, settings.ai_rate_limit_per_minute)
     except HTTPException:
         raise

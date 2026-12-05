@@ -36,6 +36,8 @@ COPY --from=builder --chown=appuser:appgroup /app/alembic /app/alembic
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp \
+    MPLCONFIGDIR=/tmp/matplotlib \
     PORT=8000
 
 USER appuser
