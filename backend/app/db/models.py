@@ -37,9 +37,7 @@ class UserProfile(Base):
     __tablename__ = "user_profiles"
 
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    goal_summary: Mapped[str] = mapped_column(
-        Text, default="Build lean muscle and reduce body fat"
-    )
+    goal_summary: Mapped[str] = mapped_column(Text, default="Build lean muscle and reduce body fat")
     preferred_style: Mapped[str] = mapped_column(String(100), default="hypertrophy")
     available_equipment: Mapped[list[str]] = mapped_column(JSONB, default=list)
     injuries_or_constraints: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -57,9 +55,7 @@ class UserProfile(Base):
         nullable=True,
     )
 
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
@@ -69,28 +65,20 @@ class UserProfile(Base):
         foreign_keys="PhysiquePhoto.user_id",
         cascade="all, delete-orphan",
     )
-    workout_plans: Mapped[list["DailyWorkoutPlan"]] = relationship(
-        back_populates="user", cascade="all, delete-orphan"
-    )
+    workout_plans: Mapped[list["DailyWorkoutPlan"]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class PhysiquePhoto(Base):
     __tablename__ = "physique_photos"
-    __table_args__ = (
-        Index("ix_physique_photos_user_created", "user_id", "created_at"),
-    )
+    __table_args__ = (Index("ix_physique_photos_user_created", "user_id", "created_at"),)
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
         nullable=False,
     )
-    role: Mapped[PhotoRole] = mapped_column(
-        Enum(PhotoRole, name="photo_role_enum"), nullable=False
-    )
+    role: Mapped[PhotoRole] = mapped_column(Enum(PhotoRole, name="photo_role_enum"), nullable=False)
 
     # Private S3/R2 object keys (raw and MediaPipe pose-aligned normalized image)
     raw_storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
@@ -108,9 +96,7 @@ class PhysiquePhoto(Base):
     # Structured PydanticAI VLM comparison output
     ai_analysis: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     user: Mapped["UserProfile"] = relationship(
         back_populates="photos",
@@ -130,9 +116,7 @@ class DailyWorkoutPlan(Base):
         ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
@@ -147,9 +131,7 @@ class DailyWorkoutPlan(Base):
     tasks: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
     completed: Mapped[bool] = mapped_column(default=False)
 
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     user: Mapped["UserProfile"] = relationship(back_populates="workout_plans")
 
@@ -167,9 +149,7 @@ def _prepare_asyncpg_url_and_args(raw_url: str) -> tuple[str, dict[str, Any]]:
     is_pooler = "pooler.supabase.com" in host or parts.port == 6543
 
     filtered_query = [
-        (k, v)
-        for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k.lower() not in {"sslmode", "ssl"}
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in {"sslmode", "ssl"}
     ]
     clean_url = urlunsplit(
         (
@@ -193,9 +173,7 @@ def _prepare_asyncpg_url_and_args(raw_url: str) -> tuple[str, dict[str, Any]]:
 
 def create_engine_and_sessionmaker() -> tuple[Any, async_sessionmaker[Any]]:
     settings = get_settings()
-    db_url, connect_args = _prepare_asyncpg_url_and_args(
-        settings.database_url.get_secret_value()
-    )
+    db_url, connect_args = _prepare_asyncpg_url_and_args(settings.database_url.get_secret_value())
     engine = create_async_engine(
         db_url,
         pool_pre_ping=True,

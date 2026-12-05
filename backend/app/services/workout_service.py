@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+
 from pydantic_ai import Agent
 
 from app.schemas.workout import GeneratedDailyWorkout
@@ -33,14 +34,9 @@ async def generate_bespoke_workout(
     session_request: str | None = None,
     regenerate: bool = False,
 ) -> GeneratedDailyWorkout:
-    equipment = (
-        ", ".join(getattr(profile, "available_equipment", None) or [])
-        or "Bodyweight only"
-    )
+    equipment = ", ".join(getattr(profile, "available_equipment", None) or []) or "Bodyweight only"
     injuries = getattr(profile, "injuries_or_constraints", None) or "None reported"
-    goal = getattr(
-        profile, "goal_summary", "Build lean, athletic muscle and conditioning"
-    )
+    goal = getattr(profile, "goal_summary", "Build lean, athletic muscle and conditioning")
     style = getattr(profile, "preferred_style", "calisthenics_prison")
     days = getattr(profile, "days_per_week", 4)
 
@@ -53,9 +49,7 @@ async def generate_bespoke_workout(
     ]
 
     if latest_photo_analysis:
-        prompt_parts.append(
-            f"Latest Physique Check-In Critique: {latest_photo_analysis}"
-        )
+        prompt_parts.append(f"Latest Physique Check-In Critique: {latest_photo_analysis}")
 
     if session_request:
         prompt_parts.append(f"Athlete Request for Today's Session: {session_request}")

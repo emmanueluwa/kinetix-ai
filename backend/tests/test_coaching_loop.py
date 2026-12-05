@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -15,6 +15,8 @@ from app.api.v1.endpoints import (
     get_db_session,
     get_normalizer,
     get_storage,
+)
+from app.api.v1.endpoints import (
     router as v1_router,
 )
 from app.core.security import AuthenticatedUser, get_current_user
@@ -32,13 +34,26 @@ from app.services.vision_align import AlignmentResult
 
 
 class _FakeExecuteResult:
-    def __init__(self, items: list[Any]) -> None:
+    def __init__(self, items: list[Any], scalar_value: Any = None) -> None:
         self._items = items
+        self._scalar_value = scalar_value
+
+    def scalar_one(self) -> Any:
+        if self._scalar_value is not None:
+            return self._scalar_value
+        if len(self._items) != 1:
+            raise AssertionError(f"Expected exactly 1 item for scalar_one(), got {len(self._items)}")
+        return self._items[0]
 
     def scalar_one_or_none(self) -> Any:
+        if self._scalar_value is not None:
+            return self._scalar_value
         return self._items[0] if self._items else None
 
-    def scalars(self) -> "_FakeExecuteResult":
+    def scalar(self) -> Any:
+        return self.scalar_one_or_none()
+
+    def scalars(self) -> _FakeExecuteResult:
         return self
 
     def all(self) -> list[Any]:
@@ -57,7 +72,7 @@ class _FakeAsyncSession:
         self._store = store
         self._pending: list[Any] = []
 
-    async def __aenter__(self) -> "_FakeAsyncSession":
+    async def __aenter__(self) -> _FakeAsyncSession:
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -68,7 +83,7 @@ class _FakeAsyncSession:
         self._pending.append(obj)
 
     async def flush(self) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for obj in self._pending:
             if isinstance(obj, UserProfile):
                 if getattr(obj, "created_at", None) is None:
@@ -86,6 +101,8 @@ class _FakeAsyncSession:
             elif isinstance(obj, DailyWorkoutPlan):
                 if getattr(obj, "id", None) is None:
                     obj.id = uuid.uuid4()
+                if getattr(obj, "session_number", None) is None:
+                    obj.session_number = 1
                 if getattr(obj, "created_at", None) is None:
                     obj.created_at = now
                 self._store.plans[obj.id] = obj
@@ -107,11 +124,7 @@ class _FakeAsyncSession:
         return None
 
     async def execute(self, stmt: Any) -> _FakeExecuteResult:
-        col_desc = (
-            stmt.column_descriptions[0]["entity"]
-            if getattr(stmt, "column_descriptions", None)
-            else None
-        )
+        col_desc = stmt.column_descriptions[0]["entity"] if getattr(stmt, "column_descriptions", None) else None
         bound_values = set()
         if hasattr(stmt, "compile"):
             compiled = stmt.compile()
@@ -128,16 +141,10 @@ class _FakeAsyncSession:
             items = [
                 p
                 for p in self._store.photos.values()
-                if (
-                    str(p.user_id) in bound_values
-                    or p.user_id.hex in bound_values
-                    or str(p.user_id) in stmt_str
-                )
+                if (str(p.user_id) in bound_values or p.user_id.hex in bound_values or str(p.user_id) in stmt_str)
                 and (not requires_ai_analysis or p.ai_analysis is not None)
             ]
-            items.sort(
-                key=lambda p: p.created_at or datetime.min.replace(tzinfo=timezone.utc)
-            )
+            items.sort(key=lambda p: p.created_at or datetime.min.replace(tzinfo=UTC))
             if "DESC" in stmt_str.upper():
                 items.reverse()
             return _FakeExecuteResult(items)
@@ -146,16 +153,13 @@ class _FakeAsyncSession:
             items = [
                 w
                 for w in self._store.plans.values()
-                if (
-                    str(w.user_id) in bound_values
-                    or w.user_id.hex in bound_values
-                    or str(w.user_id) in stmt_str
-                )
+                if (str(w.user_id) in bound_values or w.user_id.hex in bound_values or str(w.user_id) in stmt_str)
             ]
             items.sort(key=lambda w: w.plan_date, reverse=True)
-            return _FakeExecuteResult(items)
+            max_session_num = max((int(getattr(w, "session_number", 0) or 0) for w in items), default=0)
+            return _FakeExecuteResult(items, scalar_value=max_session_num)
 
-        return _FakeExecuteResult([])
+        return _FakeExecuteResult([], scalar_value=0)
 
 
 @pytest.fixture
@@ -174,9 +178,7 @@ def fake_storage() -> MagicMock:
     storage.download_bytes.return_value = b"fake-raw-bytes"
     storage.strip_exif_and_encode_webp.return_value = b"fake-sanitized-webp"
     storage.upload_bytes.return_value = None
-    storage.create_presigned_read_url.side_effect = (
-        lambda key, expires_in=300: f"https://example.test/{key}"
-    )
+    storage.create_presigned_read_url.side_effect = lambda key, expires_in=300: f"https://example.test/{key}"
     return storage
 
 
@@ -208,9 +210,7 @@ def fake_coach() -> MagicMock:
             workout_adjustment=WorkoutAdjustment(
                 priority_muscle_groups=["Upper Back", "Core", "Shoulders"],
                 volume_and_density_directive="Add 2 density sets of rows and 45s rests.",
-                next_session_focus_prompt=(
-                    "Prioritize upper-back density and conditioning with controlled rests."
-                ),
+                next_session_focus_prompt=("Prioritize upper-back density and conditioning with controlled rests."),
             ),
             diet_adjustment=DietAdjustment(
                 caloric_stance="Lean surplus (+200 kcal)",
@@ -283,33 +283,23 @@ def _build_test_app(
 
 
 @pytest_asyncio.fixture
-async def _async_test_context(
-    session_factory, fake_storage, fake_normalizer, fake_coach
-):
+async def _async_test_context(session_factory, fake_storage, fake_normalizer, fake_coach):
     return session_factory, fake_storage, fake_normalizer, fake_coach
 
 
 @pytest.mark.asyncio
-async def test_photo_process_history_and_tenant_isolation(
-    session_factory, fake_storage, fake_normalizer, fake_coach
-):
+async def test_photo_process_history_and_tenant_isolation(session_factory, fake_storage, fake_normalizer, fake_coach):
     user_a = AuthenticatedUser(user_id=uuid.uuid4())
     user_b = AuthenticatedUser(user_id=uuid.uuid4())
 
-    app_a = _build_test_app(
-        session_factory, user_a, fake_storage, fake_normalizer, fake_coach
-    )
-    app_b = _build_test_app(
-        session_factory, user_b, fake_storage, fake_normalizer, fake_coach
-    )
+    app_a = _build_test_app(session_factory, user_a, fake_storage, fake_normalizer, fake_coach)
+    app_b = _build_test_app(session_factory, user_b, fake_storage, fake_normalizer, fake_coach)
 
     raw_key_a = f"users/{user_a.user_id}/raw/{uuid.uuid4()}.jpg"
     foreign_key_attempt = f"users/{user_b.user_id}/raw/{uuid.uuid4()}.jpg"
     traversal_attempt = f"users/{user_a.user_id}/raw/../aligned/{uuid.uuid4()}.webp"
 
-    async with AsyncClient(
-        transport=ASGITransport(app=app_a), base_url="http://test"
-    ) as client_a:
+    async with AsyncClient(transport=ASGITransport(app=app_a), base_url="http://test") as client_a:
         for bad_key in (foreign_key_attempt, traversal_attempt):
             forbidden = await client_a.post(
                 "/api/v1/photos/process",
@@ -337,28 +327,20 @@ async def test_photo_process_history_and_tenant_isolation(
         assert hist_data["total"] == 1
         assert hist_data["checkins"][0]["pose_label"] == "baseline"
 
-    async with AsyncClient(
-        transport=ASGITransport(app=app_b), base_url="http://test"
-    ) as client_b:
+    async with AsyncClient(transport=ASGITransport(app=app_b), base_url="http://test") as client_b:
         other_history = await client_b.get("/api/v1/photos")
         assert other_history.status_code == 200
         assert other_history.json()["total"] == 0
 
 
 @pytest.mark.asyncio
-async def test_photo_process_uses_fallback_when_vlm_fails(
-    session_factory, fake_storage, fake_normalizer, fake_coach
-):
+async def test_photo_process_uses_fallback_when_vlm_fails(session_factory, fake_storage, fake_normalizer, fake_coach):
     user = AuthenticatedUser(user_id=uuid.uuid4())
     fake_coach.evaluate_checkin.side_effect = RuntimeError("Upstream VLM timeout")
-    app = _build_test_app(
-        session_factory, user, fake_storage, fake_normalizer, fake_coach
-    )
+    app = _build_test_app(session_factory, user, fake_storage, fake_normalizer, fake_coach)
 
     raw_key = f"users/{user.user_id}/raw/{uuid.uuid4()}.jpg"
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.post(
             "/api/v1/photos/process",
             json={"object_key": raw_key, "role": "progress"},
@@ -366,10 +348,7 @@ async def test_photo_process_uses_fallback_when_vlm_fails(
         assert resp.status_code == 200
         data = resp.json()
         assert data["pose_detected"] is True
-        assert (
-            "temporarily unavailable"
-            in data["ai_analysis"]["current_shape_summary"].lower()
-        )
+        assert "temporarily unavailable" in data["ai_analysis"]["current_shape_summary"].lower()
 
 
 @pytest.mark.asyncio
@@ -420,12 +399,8 @@ async def test_workout_generate_injects_latest_assessment_and_adherence(
         )
         await db.commit()
 
-    app = _build_test_app(
-        session_factory, user, fake_storage, fake_normalizer, fake_coach
-    )
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
+    app = _build_test_app(session_factory, user, fake_storage, fake_normalizer, fake_coach)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.post(
             "/api/v1/workouts/generate",
             json={
@@ -447,9 +422,7 @@ async def test_profile_saved_workouts_persist_and_inject_into_workout_generation
     session_factory, fake_storage, fake_normalizer, fake_coach
 ):
     user = AuthenticatedUser(user_id=uuid.uuid4())
-    app = _build_test_app(
-        session_factory, user, fake_storage, fake_normalizer, fake_coach
-    )
+    app = _build_test_app(session_factory, user, fake_storage, fake_normalizer, fake_coach)
 
     saved_workouts_payload = [
         {
@@ -464,9 +437,7 @@ async def test_profile_saved_workouts_persist_and_inject_into_workout_generation
         },
     ]
 
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         put_resp = await client.put(
             "/api/v1/profile",
             json={
@@ -496,11 +467,5 @@ async def test_profile_saved_workouts_persist_and_inject_into_workout_generation
 
     prompt_sent = fake_coach.generate_daily_workout.call_args.kwargs["coaching_context"]
     assert "Saved Workouts Library:" in prompt_sent
-    assert (
-        "- Runs & Sprints: 6 x 50m sprint repeats plus 3 km steady aerobic pace"
-        in prompt_sent
-    )
-    assert (
-        "- Upper Barbell: Heavy bench press and weighted pull-ups with 2-3 min rest"
-        in prompt_sent
-    )
+    assert "- Runs & Sprints: 6 x 50m sprint repeats plus 3 km steady aerobic pace" in prompt_sent
+    assert "- Upper Barbell: Heavy bench press and weighted pull-ups with 2-3 min rest" in prompt_sent

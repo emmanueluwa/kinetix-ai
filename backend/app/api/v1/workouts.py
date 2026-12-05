@@ -41,14 +41,9 @@ async def generate_bespoke_workout(
     session_number: int = 1,
     existing_sessions_today: list[dict[str, Any]] | None = None,
 ) -> GeneratedDailyWorkout:
-    equipment = (
-        ", ".join(getattr(profile, "available_equipment", None) or [])
-        or "Not specified"
-    )
+    equipment = ", ".join(getattr(profile, "available_equipment", None) or []) or "Not specified"
     injuries = getattr(profile, "injuries_or_constraints", None) or "None reported"
-    goal = getattr(
-        profile, "goal_summary", "Build strength, conditioning, and physique"
-    )
+    goal = getattr(profile, "goal_summary", "Build strength, conditioning, and physique")
     style = getattr(profile, "preferred_style", "athletic_performance")
     days = getattr(profile, "days_per_week", 4)
 
@@ -72,14 +67,11 @@ async def generate_bespoke_workout(
             for idx, item in enumerate(existing_sessions_today)
         ]
         prompt_parts.append(
-            "Earlier Sessions Today (avoid repeating these movements/load):\n"
-            + "\n".join(prior_summaries)
+            "Earlier Sessions Today (avoid repeating these movements/load):\n" + "\n".join(prior_summaries)
         )
 
     if latest_photo_analysis:
-        prompt_parts.append(
-            f"Latest Physique Check-In Critique: {latest_photo_analysis}"
-        )
+        prompt_parts.append(f"Latest Physique Check-In Critique: {latest_photo_analysis}")
 
     if session_request:
         prompt_parts.append(f"Session Focus for Today: {session_request}")

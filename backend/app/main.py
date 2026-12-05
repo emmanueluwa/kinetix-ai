@@ -1,6 +1,6 @@
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -111,13 +111,14 @@ def create_app() -> FastAPI:
     configure_telemetry(app, settings, db_engine=engine)
 
     @app.middleware("http")
-    async def security_headers_middleware(request: Request, call_next) -> Response:
+    async def security_headers_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
         response: Response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault(
-            "Referrer-Policy", "strict-origin-when-cross-origin"
-        )
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         if request.url.path.startswith("/api/v1/auth/"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -201,9 +202,7 @@ def create_app() -> FastAPI:
 
         @app.post("/dev/token", response_model=DevTokenResponse, tags=["dev"])
         async def issue_dev_token(user_id: uuid.UUID | None = None) -> DevTokenResponse:
-            resolved_user_id = user_id or uuid.UUID(
-                "11111111-1111-1111-1111-111111111111"
-            )
+            resolved_user_id = user_id or uuid.UUID("11111111-1111-1111-1111-111111111111")
             token = create_access_token(
                 user_id=resolved_user_id,
                 email="builder@kinetix.local",

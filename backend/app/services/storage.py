@@ -88,15 +88,13 @@ class ObjectStorageService:
         if not object_key:
             return
         try:
-            self._client.delete_object(Bucket=self._bucket_name, Key=object_key)
+            self.client.delete_object(Bucket=self.bucket, Key=object_key)
         except Exception:
             # Ignore missing objects or transient storage errors during cleanup
             return
 
     @staticmethod
-    def strip_exif_and_encode_webp(
-        raw_bytes: bytes, max_dimension: int = 1280
-    ) -> bytes:
+    def strip_exif_and_encode_webp(raw_bytes: bytes, max_dimension: int = 1280) -> bytes:
         """Remove GPS/device EXIF metadata, fix orientation, resize, and encode to WebP."""
         with Image.open(io.BytesIO(raw_bytes)) as img:
             # Apply EXIF orientation rotation before stripping metadata

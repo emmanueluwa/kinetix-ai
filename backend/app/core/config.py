@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Literal, Any
+from typing import Any, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -65,14 +65,10 @@ class Settings(BaseSettings):
     @classmethod
     def _parse_allowed_origins(cls, value: Any) -> list[str]:
         if isinstance(value, str):
-            origins = [
-                item.strip().rstrip("/") for item in value.split(",") if item.strip()
-            ]
+            origins = [item.strip().rstrip("/") for item in value.split(",") if item.strip()]
             return origins or ["http://localhost:3000"]
         if isinstance(value, list):
-            return [
-                str(item).strip().rstrip("/") for item in value if str(item).strip()
-            ]
+            return [str(item).strip().rstrip("/") for item in value if str(item).strip()]
         return ["http://localhost:3000"]
 
     @field_validator("session_cookie_samesite", mode="before")
@@ -88,9 +84,7 @@ class Settings(BaseSettings):
             if self.debug:
                 raise ValueError("DEBUG must be false in production.")
             if "*" in self.allowed_origins:
-                raise ValueError(
-                    "Wildcard '*' is not allowed in allowed_origins in production."
-                )
+                raise ValueError("Wildcard '*' is not allowed in allowed_origins in production.")
         return self
 
 

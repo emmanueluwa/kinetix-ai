@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -18,38 +18,31 @@ from fastapi import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db  # adjust to your deps
+from app.api.deps import get_current_user, get_db
+from app.core.config import get_settings
 from app.models.photo_checkin import PhotoCheckIn
-from app.models.user import User  # adjust to your User model path
-from app.models.workout import DailyWorkout  # adjust to your DailyWorkout model path
+from app.models.user import User
+from app.models.workout import DailyWorkout
 from app.schemas.photo_checkin import PhotoCheckInResponse, PhotoHistoryResponse
 from app.services.ai_coach import AICoachService, PhysiqueAssessment
-from app.services.storage import (
-    get_object_bytes,
-    get_presigned_url,
-    put_object_bytes,
-    strip_exif_and_encode_webp,
-)
+from app.services.storage import ObjectStorageService
 
 router = APIRouter(prefix="/photos", tags=["photos"])
 
 MAX_UPLOAD_BYTES = 12 * 1024 * 1024  # 12 MiB raw upload cap
 
 
+def _get_storage() -> ObjectStorageService:
+    return ObjectStorageService(get_settings())
+
+
 async def _compute_adherence_summary(db: AsyncSession, user_id: UUID) -> str:
-    cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+    cutoff = datetime.now(UTC) - timedelta(days=14)
     stmt = (
-        select(DailyWorkout)
-        .where(DailyWorkout.user_id == user_id)
-        .order_by(DailyWorkout.created_at.desc())
-        .limit(14)
+        select(DailyWorkout).where(DailyWorkout.user_id == user_id).order_by(DailyWorkout.created_at.desc()).limit(14)
     )
     rows = (await db.execute(stmt)).scalars().all()
-    recent_rows = [
-        r
-        for r in rows
-        if getattr(r, "created_at", None) is None or r.created_at >= cutoff
-    ] or rows
+    recent_rows = [r for r in rows if getattr(r, "created_at", None) is None or r.created_at >= cutoff] or rows
 
     if not recent_rows:
         return "No recent workout plans logged in the last 14 days."
@@ -61,9 +54,7 @@ async def _compute_adherence_summary(db: AsyncSession, user_id: UUID) -> str:
         tasks = getattr(plan, "tasks", None) or []
         if not isinstance(tasks, list):
             continue
-        plan_completed = sum(
-            1 for t in tasks if isinstance(t, dict) and t.get("completed")
-        )
+        plan_completed = sum(1 for t in tasks if isinstance(t, dict) and t.get("completed"))
         total_tasks += len(tasks)
         completed_tasks += plan_completed
         if plan_completed > 0:
@@ -78,6 +69,7 @@ async def _compute_adherence_summary(db: AsyncSession, user_id: UUID) -> str:
 
 def _to_response(
     checkin: PhotoCheckIn,
+    storage: ObjectStorageService,
     *,
     days_since_previous: int | None = None,
 ) -> PhotoCheckInResponse:
@@ -87,7 +79,7 @@ def _to_response(
         user_id=checkin.user_id,
         pose_label=checkin.pose_label,
         notes=checkin.notes,
-        preview_url=get_presigned_url(checkin.storage_key),
+        preview_url=storage.create_presigned_read_url(checkin.storage_key),
         days_since_previous=days_since_previous,
         created_at=checkin.created_at,
         assessment=assessment,
@@ -124,21 +116,24 @@ async def create_photo_checkin(
             detail="Image exceeds maximum allowed size of 12 MiB.",
         )
 
+    storage = _get_storage()
+
     try:
-        current_webp = await asyncio.to_thread(strip_exif_and_encode_webp, raw_bytes)
+        current_webp = await asyncio.to_thread(
+            ObjectStorageService.strip_exif_and_encode_webp,
+            raw_bytes,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unable to decode or process image.",
         ) from exc
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     checkin_id = uuid4()
-    storage_key = (
-        f"checkins/{current_user.id}/{now.strftime('%Y/%m/%d')}/{checkin_id}.webp"
-    )
+    storage_key = f"checkins/{current_user.id}/{now.strftime('%Y/%m/%d')}/{checkin_id}.webp"
 
-    await asyncio.to_thread(put_object_bytes, storage_key, current_webp, "image/webp")
+    await asyncio.to_thread(storage.upload_bytes, storage_key, current_webp, "image/webp")
 
     # Fetch baseline (oldest) and previous (most recent) check-ins for delta comparison
     oldest_stmt = (
@@ -162,25 +157,14 @@ async def create_photo_checkin(
 
     if previous_row is not None:
         days_since_previous = max(0, (now - previous_row.created_at).days)
-        previous_webp = await asyncio.to_thread(
-            get_object_bytes, previous_row.storage_key
-        )
+        previous_webp = await asyncio.to_thread(storage.download_bytes, previous_row.storage_key)
 
-    if baseline_row is not None and (
-        previous_row is None or baseline_row.id != previous_row.id
-    ):
-        baseline_webp = await asyncio.to_thread(
-            get_object_bytes, baseline_row.storage_key
-        )
+    if baseline_row is not None and (previous_row is None or baseline_row.id != previous_row.id):
+        baseline_webp = await asyncio.to_thread(storage.download_bytes, baseline_row.storage_key)
 
     adherence_summary = await _compute_adherence_summary(db, current_user.id)
-    goal_summary = (
-        getattr(current_user, "goal_summary", None)
-        or "Build lean strength and conditioning"
-    )
-    preferred_style = (
-        getattr(current_user, "preferred_style", None) or "calisthenics_prison"
-    )
+    goal_summary = getattr(current_user, "goal_summary", None) or "Build lean strength and conditioning"
+    preferred_style = getattr(current_user, "preferred_style", None) or "calisthenics_prison"
 
     coach = AICoachService()
     assessment = await coach.evaluate_checkin(
@@ -206,7 +190,7 @@ async def create_photo_checkin(
     await db.commit()
     await db.refresh(record)
 
-    return _to_response(record, days_since_previous=days_since_previous)
+    return _to_response(record, storage, days_since_previous=days_since_previous)
 
 
 @router.get("", response_model=PhotoHistoryResponse)
@@ -216,21 +200,17 @@ async def list_photo_history(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> PhotoHistoryResponse:
+    storage = _get_storage()
+
     # Always fetch ascending first so days_since_previous is exact across the series
-    stmt = (
-        select(PhotoCheckIn)
-        .where(PhotoCheckIn.user_id == current_user.id)
-        .order_by(PhotoCheckIn.created_at.asc())
-    )
+    stmt = select(PhotoCheckIn).where(PhotoCheckIn.user_id == current_user.id).order_by(PhotoCheckIn.created_at.asc())
     rows = (await db.execute(stmt)).scalars().all()
 
     enriched: list[PhotoCheckInResponse] = []
     prev_dt: datetime | None = None
     for row in rows:
-        delta_days = (
-            max(0, (row.created_at - prev_dt).days) if prev_dt is not None else None
-        )
-        enriched.append(_to_response(row, days_since_previous=delta_days))
+        delta_days = max(0, (row.created_at - prev_dt).days) if prev_dt is not None else None
+        enriched.append(_to_response(row, storage, days_since_previous=delta_days))
         prev_dt = row.created_at
 
     if order == "desc":

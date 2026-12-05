@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from datetime import date
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -14,7 +14,7 @@ from pydantic_ai.settings import ModelSettings
 from app.core.config import Settings, get_settings
 
 
-class CoachingVerdict(str, Enum):
+class CoachingVerdict(StrEnum):
     STAY_THE_COURSE = "stay_the_course"
     TIGHTEN_NUTRITION = "tighten_nutrition"
     INCREASE_FUEL = "increase_fuel"
@@ -38,7 +38,10 @@ class WorkoutAdjustment(BaseModel):
 
 class DietAdjustment(BaseModel):
     caloric_stance: str = Field(
-        description="Directional energy balance based on shape vs. goal (e.g., 'Moderate deficit (-300 to -400 kcal)', 'Maintenance / Recomp', 'Lean surplus (+250 kcal)')."
+        description=(
+            "Directional energy balance based on shape vs. goal "
+            "(e.g., 'Moderate deficit (-300 to -400 kcal)', 'Maintenance / Recomp', 'Lean surplus (+250 kcal)')."
+        )
     )
     protein_and_macro_priority: str = Field(
         description="Specific macro/hydration focus tied to current physique and training load."
@@ -50,13 +53,21 @@ class DietAdjustment(BaseModel):
 
 class PhysiqueAssessment(BaseModel):
     current_shape_summary: str = Field(
-        description="Objective assessment of current body composition, muscle distribution, and posture relative to the stated goal."
+        description=(
+            "Objective assessment of current body composition, muscle distribution, "
+            "and posture relative to the stated goal."
+        )
     )
     delta_since_last_checkin: str = Field(
-        description="Specific visual changes since previous check-in and baseline (or 'Baseline check-in' if first photo)."
+        description=(
+            "Specific visual changes since previous check-in and baseline (or 'Baseline check-in' if first photo)."
+        )
     )
     gap_to_goal: str = Field(
-        description="What specifically separates current shape from the target goal (e.g., shoulder-to-waist taper, conditioning, midsection leanness)."
+        description=(
+            "What specifically separates current shape from the target goal "
+            "(e.g., shoulder-to-waist taper, conditioning, midsection leanness)."
+        )
     )
     verdict: CoachingVerdict
     workout_adjustment: WorkoutAdjustment
@@ -64,9 +75,7 @@ class PhysiqueAssessment(BaseModel):
 
 
 class PhysiqueCritique(BaseModel):
-    summary: str = Field(
-        description="Concise assessment of current physique and alignment"
-    )
+    summary: str = Field(description="Concise assessment of current physique and alignment")
     proportion_observations: list[str] = Field(
         default_factory=list,
         description="Observations on proportions, symmetry, and posture",
@@ -90,9 +99,7 @@ class WorkoutTaskOutput(BaseModel):
 
 class WorkoutPlanOutput(BaseModel):
     focus_area: str = Field(description="Primary focus of today's session")
-    rationale: str = Field(
-        description="Why this workout matches goals, style, and check-ins"
-    )
+    rationale: str = Field(description="Why this workout matches goals, style, and check-ins")
     tasks: list[WorkoutTaskOutput] = Field(min_length=3, max_length=7)
 
 
@@ -104,9 +111,7 @@ def _resolve_xai_api_key(settings: Settings) -> str:
     env_key = (os.environ.get("XAI_API_KEY") or "").strip()
     if env_key:
         return env_key
-    raise RuntimeError(
-        "XAI_API_KEY is not configured. Set XAI_API_KEY in backend/.env or your environment."
-    )
+    raise RuntimeError("XAI_API_KEY is not configured. Set XAI_API_KEY in backend/.env or your environment.")
 
 
 def _build_xai_model(settings: Settings) -> XaiModel:
@@ -122,9 +127,7 @@ class AICoachService:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         self._model = _build_xai_model(self.settings)
-        self._model_settings = ModelSettings(
-            request_timeout=self.settings.ai_timeout_seconds
-        )
+        self._model_settings = ModelSettings(request_timeout=self.settings.ai_timeout_seconds)
 
         self._assessment_agent = Agent(
             self._model,
@@ -197,24 +200,16 @@ class AICoachService:
                 "volume_and_density_directive": (
                     "Maintain planned sets, clean technique, and consistent rest periods."
                 ),
-                "next_session_focus_prompt": (
-                    f"Generate a {preferred_style} session aligned with: {goal_summary}."
-                ),
+                "next_session_focus_prompt": (f"Generate a {preferred_style} session aligned with: {goal_summary}."),
             },
             "diet_adjustment": {
                 "caloric_stance": "Goal-aligned energy balance",
-                "protein_and_macro_priority": (
-                    "Prioritize daily protein target and steady hydration."
-                ),
-                "immediate_weekly_habit": (
-                    "Stay consistent with meals and sleep over the next 7 days."
-                ),
+                "protein_and_macro_priority": ("Prioritize daily protein target and steady hydration."),
+                "immediate_weekly_habit": ("Stay consistent with meals and sleep over the next 7 days."),
             },
         }
         payload["body_composition_summary"] = payload["current_shape_summary"]
-        payload["recommended_training_focus"] = payload["workout_adjustment"][
-            "priority_muscle_groups"
-        ]
+        payload["recommended_training_focus"] = payload["workout_adjustment"]["priority_muscle_groups"]
         return payload
 
     @staticmethod
@@ -227,17 +222,13 @@ class AICoachService:
         session_request: str | None = None,
         saved_workouts: list[dict[str, Any]] | None = None,
     ) -> WorkoutPlanOutput:
-        equipment_label = (
-            ", ".join(available_equipment) if available_equipment else "Bodyweight"
-        )
+        equipment_label = ", ".join(available_equipment) if available_equipment else "Bodyweight"
         saved_name = ""
         if saved_workouts and isinstance(saved_workouts[0], dict):
             saved_name = str(saved_workouts[0].get("name") or "").strip()
 
         focus_label = (
-            (session_request or "").strip()
-            or saved_name
-            or f"{preferred_style.replace('_', ' ').title()} Session"
+            (session_request or "").strip() or saved_name or f"{preferred_style.replace('_', ' ').title()} Session"
         )[:120]
 
         return WorkoutPlanOutput(
@@ -292,42 +283,27 @@ class AICoachService:
         diet_raw = raw.get("diet_adjustment")
 
         priority_groups: list[str] = []
-        if isinstance(workout_raw, dict) and isinstance(
-            workout_raw.get("priority_muscle_groups"), list
-        ):
-            priority_groups = [
-                str(m).strip()
-                for m in workout_raw["priority_muscle_groups"]
-                if str(m).strip()
-            ]
-        if not priority_groups and isinstance(
-            raw.get("recommended_training_focus"), list
-        ):
-            priority_groups = [
-                str(m).strip()
-                for m in raw["recommended_training_focus"]
-                if str(m).strip()
-            ]
+        if isinstance(workout_raw, dict) and isinstance(workout_raw.get("priority_muscle_groups"), list):
+            priority_groups = [str(m).strip() for m in workout_raw["priority_muscle_groups"] if str(m).strip()]
+        if not priority_groups and isinstance(raw.get("recommended_training_focus"), list):
+            priority_groups = [str(m).strip() for m in raw["recommended_training_focus"] if str(m).strip()]
         if not priority_groups:
             priority_groups = ["Compound strength & conditioning"]
 
         default_focus_prompt = (
-            f"Prioritize {', '.join(priority_groups[:3])} with disciplined rest "
-            "and progressive compound overload."
+            f"Prioritize {', '.join(priority_groups[:3])} with disciplined rest and progressive compound overload."
         )
 
         workout_adjustment = {
             "priority_muscle_groups": priority_groups[:3],
             "volume_and_density_directive": (
                 workout_raw.get("volume_and_density_directive")
-                if isinstance(workout_raw, dict)
-                and workout_raw.get("volume_and_density_directive")
+                if isinstance(workout_raw, dict) and workout_raw.get("volume_and_density_directive")
                 else "Complete structured compound sets with controlled rest intervals."
             ),
             "next_session_focus_prompt": (
                 workout_raw.get("next_session_focus_prompt")
-                if isinstance(workout_raw, dict)
-                and workout_raw.get("next_session_focus_prompt")
+                if isinstance(workout_raw, dict) and workout_raw.get("next_session_focus_prompt")
                 else default_focus_prompt
             ),
         }
@@ -340,8 +316,7 @@ class AICoachService:
             ),
             "protein_and_macro_priority": (
                 diet_raw.get("protein_and_macro_priority")
-                if isinstance(diet_raw, dict)
-                and diet_raw.get("protein_and_macro_priority")
+                if isinstance(diet_raw, dict) and diet_raw.get("protein_and_macro_priority")
                 else "Prioritize daily protein target and steady hydration."
             ),
             "immediate_weekly_habit": (
@@ -366,10 +341,7 @@ class AICoachService:
                     else "Initial check-in in series."
                 )
             ),
-            "gap_to_goal": (
-                raw.get("gap_to_goal")
-                or "Align proportions and conditioning with target goal."
-            ),
+            "gap_to_goal": (raw.get("gap_to_goal") or "Align proportions and conditioning with target goal."),
             "verdict": raw.get("verdict") or CoachingVerdict.STAY_THE_COURSE.value,
             "workout_adjustment": workout_adjustment,
             "diet_adjustment": diet_adjustment,
@@ -437,11 +409,12 @@ class AICoachService:
         adherence_summary: str,
         days_since_previous: int | None = None,
     ) -> PhysiqueAssessment:
+        days_label = str(days_since_previous) if days_since_previous is not None else "First check-in (Baseline)"
         context_block = (
             f"ATHLETE GOAL: {goal_summary}\n"
             f"TRAINING STYLE: {preferred_style}\n"
             f"RECENT EXECUTION ADHERENCE: {adherence_summary}\n"
-            f"DAYS SINCE LAST CHECK-IN: {days_since_previous if days_since_previous is not None else 'First check-in (Baseline)'}\n\n"
+            f"DAYS SINCE LAST CHECK-IN: {days_label}\n\n"
             "Analyze the attached photos and output the structured PhysiqueAssessment."
         )
 

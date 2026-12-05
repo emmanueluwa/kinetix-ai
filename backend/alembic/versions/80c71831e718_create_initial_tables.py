@@ -6,17 +6,18 @@ Create Date: 2026-12-04 18:38:25.191646
 
 """
 
-from typing import Sequence, Union
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
+from alembic import op
+
 # revision identifiers, used by Alembic.
 revision: str = "80c71831e718"
-down_revision: Union[str, Sequence[str], None] = None
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = None
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
@@ -35,9 +36,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["user_id"], ["user_profiles.user_id"], ondelete="CASCADE"
-        ),
+        sa.ForeignKeyConstraint(["user_id"], ["user_profiles.user_id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(
@@ -46,9 +45,7 @@ def upgrade() -> None:
         ["user_id", "created_at"],
         unique=False,
     )
-    op.create_index(
-        op.f("ix_photo_checkins_user_id"), "photo_checkins", ["user_id"], unique=False
-    )
+    op.create_index(op.f("ix_photo_checkins_user_id"), "photo_checkins", ["user_id"], unique=False)
     op.create_foreign_key(
         None,
         "user_profiles",

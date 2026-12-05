@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 import logfire
@@ -9,13 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import Settings
 
 
-def configure_telemetry(
-    app: FastAPI, settings: Settings, db_engine: AsyncEngine | None = None
-) -> None:
+def configure_telemetry(app: FastAPI, settings: Settings, db_engine: AsyncEngine | None = None) -> None:
     """Initialize OpenTelemetry / Pydantic Logfire observability across the stack."""
-    raw_token = (
-        settings.logfire_token.get_secret_value() if settings.logfire_token else ""
-    )
+    raw_token = settings.logfire_token.get_secret_value() if settings.logfire_token else ""
     token = raw_token.strip() or None
 
     logfire.configure(
@@ -30,12 +26,8 @@ def configure_telemetry(
     logfire.instrument_pydantic_ai()
 
     if db_engine is not None:
-        try:
-            logfire.instrument_sqlalchemy(
-                engine=db_engine.sync_engine, skip_dep_check=True
-            )
-        except Exception:
-            pass
+        with suppress(Exception):
+            logfire.instrument_sqlalchemy(engine=db_engine.sync_engine, skip_dep_check=True)
 
 
 @contextmanager

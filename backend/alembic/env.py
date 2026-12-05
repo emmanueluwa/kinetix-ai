@@ -9,12 +9,8 @@ from alembic import context
 from app.core.config import get_settings
 from app.db.models import (
     Base,
-    DailyWorkoutPlan,
-    PhysiquePhoto,
-    UserProfile,
     _prepare_asyncpg_url_and_args,
 )
-from models.photo_checkin import PhotoCheckIn
 
 config = context.config
 

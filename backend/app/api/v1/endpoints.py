@@ -1,7 +1,7 @@
 import posixpath
 import re
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -27,9 +27,7 @@ from app.services.vision_align import PhysiqueVisionNormalizer
 
 router = APIRouter(prefix="/api/v1", tags=["kinetix-v1"])
 
-_RAW_OBJECT_KEY_RE = re.compile(
-    r"^users/[0-9a-fA-F-]{36}/raw/[0-9a-fA-F-]{36}\.(jpg|webp)$"
-)
+_RAW_OBJECT_KEY_RE = re.compile(r"^users/[0-9a-fA-F-]{36}/raw/[0-9a-fA-F-]{36}\.(jpg|webp)$")
 
 
 async def get_db_session(request: Request) -> Any:
@@ -62,11 +60,7 @@ def _validate_tenant_raw_object_key(object_key: str, user_id: uuid.UUID) -> str:
         )
     normalized = posixpath.normpath(cleaned)
     expected_prefix = f"users/{user_id}/raw/"
-    if (
-        normalized != cleaned
-        or not normalized.startswith(expected_prefix)
-        or not _RAW_OBJECT_KEY_RE.match(normalized)
-    ):
+    if normalized != cleaned or not normalized.startswith(expected_prefix) or not _RAW_OBJECT_KEY_RE.match(normalized):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied to storage key outside tenant boundary.",
@@ -81,13 +75,9 @@ class SavedWorkoutItem(BaseModel):
 
 
 class ProfileUpsertRequest(BaseModel):
-    goal_summary: str = Field(
-        default="Build lean muscle and reduce body fat", max_length=500
-    )
+    goal_summary: str = Field(default="Build lean muscle and reduce body fat", max_length=500)
     preferred_style: str = Field(default="hypertrophy", max_length=100)
-    available_equipment: list[str] = Field(
-        default_factory=lambda: ["dumbbells", "pull-up bar", "bench"]
-    )
+    available_equipment: list[str] = Field(default_factory=lambda: ["dumbbells", "pull-up bar", "bench"])
     injuries_or_constraints: str | None = Field(default=None, max_length=500)
     days_per_week: int = Field(default=4, ge=1, le=7)
     saved_workouts: list[SavedWorkoutItem] = Field(default_factory=list)
@@ -188,6 +178,8 @@ def _serialize_workout_plan(plan: DailyWorkoutPlan) -> DailyWorkoutResponse:
 
 
 def _serialize_profile(profile: UserProfile) -> ProfileResponse:
+    raw_saved = profile.saved_workouts if isinstance(profile.saved_workouts, list) else []
+    saved_items = [SavedWorkoutItem.model_validate(item) for item in raw_saved]
     return ProfileResponse(
         user_id=profile.user_id,
         goal_summary=profile.goal_summary,
@@ -195,15 +187,13 @@ def _serialize_profile(profile: UserProfile) -> ProfileResponse:
         available_equipment=profile.available_equipment,
         injuries_or_constraints=profile.injuries_or_constraints,
         days_per_week=profile.days_per_week,
-        saved_workouts=profile.saved_workouts or [],
+        saved_workouts=saved_items,
         baseline_photo_id=profile.baseline_photo_id,
         goal_photo_id=profile.goal_photo_id,
     )
 
 
-async def _get_day_plans(
-    db: AsyncSession, user_id: uuid.UUID, target_date: date
-) -> list[DailyWorkoutPlan]:
+async def _get_day_plans(db: AsyncSession, user_id: uuid.UUID, target_date: date) -> list[DailyWorkoutPlan]:
     stmt = (
         select(DailyWorkoutPlan)
         .where(
@@ -218,9 +208,7 @@ async def _get_day_plans(
     return list((await db.execute(stmt)).scalars().all())
 
 
-async def _next_session_number(
-    db: AsyncSession, user_id: uuid.UUID, target_date: date
-) -> int:
+async def _next_session_number(db: AsyncSession, user_id: uuid.UUID, target_date: date) -> int:
     stmt = select(func.coalesce(func.max(DailyWorkoutPlan.session_number), 0)).where(
         DailyWorkoutPlan.user_id == user_id,
         DailyWorkoutPlan.plan_date == target_date,
@@ -235,11 +223,7 @@ def _build_tasks_from_saved_workout(
     equipment: list[str],
 ) -> list[dict[str, Any]]:
     equip_label = ", ".join(equipment) if equipment else "As prescribed"
-    lines = [
-        line.strip(" -•\t")
-        for line in (description or "").splitlines()
-        if line.strip(" -•\t")
-    ]
+    lines = [line.strip(" -•\t") for line in (description or "").splitlines() if line.strip(" -•\t")]
 
     if len(lines) > 1:
         return [
@@ -322,17 +306,11 @@ async def activate_saved_workout(
     matched: dict[str, Any] | None = None
     if body.saved_workout_id:
         matched = next(
-            (
-                item
-                for item in saved_list
-                if isinstance(item, dict) and item.get("id") == body.saved_workout_id
-            ),
+            (item for item in saved_list if isinstance(item, dict) and item.get("id") == body.saved_workout_id),
             None,
         )
 
-    workout_name = (body.name or "").strip() or (
-        str(matched.get("name")).strip() if matched else ""
-    )
+    workout_name = (body.name or "").strip() or (str(matched.get("name")).strip() if matched else "")
     if not workout_name:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -351,8 +329,7 @@ async def activate_saved_workout(
         equipment=profile.available_equipment or [],
     )
     rationale = (
-        workout_description
-        or f"Loaded directly from your saved workout '{workout_name}' without AI regeneration."
+        workout_description or f"Loaded directly from your saved workout '{workout_name}' without AI regeneration."
     )
 
     existing_plans = await _get_day_plans(db, user.user_id, today)
@@ -408,9 +385,7 @@ async def _compute_adherence_summary(db: AsyncSession, user_id: uuid.UUID) -> st
     active_sessions = 0
     for plan in rows:
         tasks = plan.tasks if isinstance(plan.tasks, list) else []
-        done_in_plan = sum(
-            1 for t in tasks if isinstance(t, dict) and bool(t.get("completed"))
-        )
+        done_in_plan = sum(1 for t in tasks if isinstance(t, dict) and bool(t.get("completed")))
         total_tasks += len(tasks)
         completed_tasks += done_in_plan
         if done_in_plan > 0 or plan.completed:
@@ -423,9 +398,7 @@ async def _compute_adherence_summary(db: AsyncSession, user_id: uuid.UUID) -> st
     )
 
 
-async def _get_or_create_profile(
-    db: AsyncSession, user_id: uuid.UUID, *, flush_only: bool = False
-) -> UserProfile:
+async def _get_or_create_profile(db: AsyncSession, user_id: uuid.UUID, *, flush_only: bool = False) -> UserProfile:
     profile = await db.get(UserProfile, user_id)
     if profile is None:
         profile = UserProfile(user_id=user_id)
@@ -501,13 +474,9 @@ async def delete_saved_workout(
         )
 
     profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
-    current_items = (
-        profile.saved_workouts if isinstance(profile.saved_workouts, list) else []
-    )
+    current_items = profile.saved_workouts if isinstance(profile.saved_workouts, list) else []
     filtered_items = [
-        item
-        for item in current_items
-        if not (isinstance(item, dict) and str(item.get("id", "")).strip() == target_id)
+        item for item in current_items if not (isinstance(item, dict) and str(item.get("id", "")).strip() == target_id)
     ]
 
     if len(filtered_items) == len(current_items):
@@ -563,9 +532,7 @@ async def process_and_analyze_photo(
     norm_result = normalizer.normalize_and_measure(sanitized_bytes)
 
     aligned_key = f"users/{user.user_id}/aligned/{uuid.uuid4()}.webp"
-    storage.upload_bytes(
-        aligned_key, norm_result.aligned_image_bytes, content_type="image/webp"
-    )
+    storage.upload_bytes(aligned_key, norm_result.aligned_image_bytes, content_type="image/webp")
 
     latest_stmt = (
         select(PhysiquePhoto)
@@ -580,10 +547,10 @@ async def process_and_analyze_photo(
     days_since_previous: int | None = None
 
     if previous_photo is not None:
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime.now(UTC)
         prev_created = previous_photo.created_at
         if prev_created.tzinfo is None:
-            prev_created = prev_created.replace(tzinfo=timezone.utc)
+            prev_created = prev_created.replace(tzinfo=UTC)
         days_since_previous = max(0, (now_utc - prev_created).days)
         prev_key = previous_photo.aligned_storage_key or previous_photo.raw_storage_key
         if prev_key:
@@ -599,16 +566,8 @@ async def process_and_analyze_photo(
             baseline_webp = storage.download_bytes(base_photo.aligned_storage_key)
 
     adherence_summary = await _compute_adherence_summary(db, user.user_id)
-    swr = (
-        norm_result.shoulder_to_waist_ratio
-        if norm_result.shoulder_to_waist_ratio is not None
-        else "N/A"
-    )
-    whr = (
-        norm_result.waist_to_hip_ratio
-        if norm_result.waist_to_hip_ratio is not None
-        else "N/A"
-    )
+    swr = norm_result.shoulder_to_waist_ratio if norm_result.shoulder_to_waist_ratio is not None else "N/A"
+    whr = norm_result.waist_to_hip_ratio if norm_result.waist_to_hip_ratio is not None else "N/A"
     weight_label = f"{body.weight_kg} kg" if body.weight_kg is not None else "unlogged"
     goal_with_metrics = (
         f"{profile.goal_summary} "
@@ -631,9 +590,7 @@ async def process_and_analyze_photo(
         )
         assessment_dict = assessment.model_dump(mode="json")
         assessment_dict["body_composition_summary"] = assessment.current_shape_summary
-        assessment_dict["recommended_training_focus"] = (
-            assessment.workout_adjustment.priority_muscle_groups
-        )
+        assessment_dict["recommended_training_focus"] = assessment.workout_adjustment.priority_muscle_groups
     except Exception:
         assessment_dict = coach.build_fallback_assessment(
             role_label=body.role.value,
@@ -686,22 +643,14 @@ async def list_photo_history(
     limit: int = 50,
 ) -> PhotoHistoryResponse:
     clamped_limit = max(1, min(limit, 200))
-    stmt = (
-        select(PhysiquePhoto)
-        .where(PhysiquePhoto.user_id == user.user_id)
-        .order_by(PhysiquePhoto.created_at.asc())
-    )
+    stmt = select(PhysiquePhoto).where(PhysiquePhoto.user_id == user.user_id).order_by(PhysiquePhoto.created_at.asc())
     rows = (await db.execute(stmt)).scalars().all()
 
     entries: list[PhotoHistoryEntryResponse] = []
     prev_created_at: datetime | None = None
 
     for row in rows:
-        days_delta = (
-            max(0, (row.created_at - prev_created_at).days)
-            if prev_created_at is not None
-            else None
-        )
+        days_delta = max(0, (row.created_at - prev_created_at).days) if prev_created_at is not None else None
         prev_created_at = row.created_at
 
         key_for_preview = row.aligned_storage_key or row.raw_storage_key
@@ -799,12 +748,7 @@ async def generate_workout_plan(
     today = date.today()
     existing_plans = await _get_day_plans(db, user.user_id, today)
 
-    if (
-        existing_plans
-        and not body.regenerate
-        and not body.new_session
-        and not body.session_request
-    ):
+    if existing_plans and not body.regenerate and not body.new_session and not body.session_request:
         return _serialize_workout_plan(existing_plans[-1])
 
     profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
@@ -846,9 +790,7 @@ async def generate_workout_plan(
     )
 
     try:
-        plan_output: WorkoutPlanOutput = await coach.generate_daily_workout(
-            coaching_context=coaching_context
-        )
+        plan_output: WorkoutPlanOutput = await coach.generate_daily_workout(coaching_context=coaching_context)
     except Exception:
         plan_output = coach.build_fallback_workout(
             plan_date=today,
@@ -859,9 +801,7 @@ async def generate_workout_plan(
             saved_workouts=profile.saved_workouts,
         )
 
-    serialized_tasks = [
-        {**task.model_dump(), "completed": False} for task in plan_output.tasks
-    ]
+    serialized_tasks = [{**task.model_dump(), "completed": False} for task in plan_output.tasks]
 
     if existing_plans and not body.new_session:
         target_plan = existing_plans[-1]

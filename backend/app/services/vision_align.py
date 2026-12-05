@@ -4,7 +4,7 @@ import io
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import cv2
 import mediapipe as mp
@@ -18,8 +18,8 @@ from PIL import Image, ImageOps
 class AlignmentResult:
     aligned_image_bytes: bytes
     pose_detected: bool
-    shoulder_to_waist_ratio: Optional[float] = None
-    waist_to_hip_ratio: Optional[float] = None
+    shoulder_to_waist_ratio: float | None = None
+    waist_to_hip_ratio: float | None = None
     landmarks_summary: dict[str, Any] = field(default_factory=dict)
 
 
@@ -36,9 +36,7 @@ class PhysiqueVisionNormalizer:
     """Normalizes image orientation/roll and estimates torso proportions via MediaPipe PoseLandmarker."""
 
     def __init__(self, model_path: str | Path | None = None) -> None:
-        resolved_path = (
-            Path(model_path) if model_path is not None else _default_model_path()
-        )
+        resolved_path = Path(model_path) if model_path is not None else _default_model_path()
         if not resolved_path.exists():
             raise FileNotFoundError(
                 f"PoseLandmarker model not found at '{resolved_path}'. "
@@ -54,9 +52,7 @@ class PhysiqueVisionNormalizer:
             min_pose_presence_confidence=0.5,
             min_tracking_confidence=0.5,
         )
-        self._landmarker: mp_vision.PoseLandmarker | None = (
-            mp_vision.PoseLandmarker.create_from_options(options)
-        )
+        self._landmarker: mp_vision.PoseLandmarker | None = mp_vision.PoseLandmarker.create_from_options(options)
 
     def close(self) -> None:
         if self._landmarker is not None:
@@ -74,9 +70,7 @@ class PhysiqueVisionNormalizer:
                 rgb = np.array(transposed)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Exception as exc:
-            raise ValueError(
-                "Unable to decode image bytes for pose normalization."
-            ) from exc
+            raise ValueError("Unable to decode image bytes for pose normalization.") from exc
 
     def normalize_and_measure(self, image_bytes: bytes) -> AlignmentResult:
         if self._landmarker is None:
@@ -145,16 +139,8 @@ class PhysiqueVisionNormalizer:
             max_half_width_px=max(int(max(shoulder_width_px, hip_width_px) * 0.75), 30),
         )
 
-        s_to_w = (
-            round(shoulder_width_px / waist_width_px, 3)
-            if waist_width_px and waist_width_px > 1.0
-            else None
-        )
-        w_to_h = (
-            round(waist_width_px / hip_width_px, 3)
-            if waist_width_px and hip_width_px > 1.0
-            else None
-        )
+        s_to_w = round(shoulder_width_px / waist_width_px, 3) if waist_width_px and waist_width_px > 1.0 else None
+        w_to_h = round(waist_width_px / hip_width_px, 3) if waist_width_px and hip_width_px > 1.0 else None
 
         keypoints = {
             "left_shoulder": {
@@ -199,7 +185,7 @@ class PhysiqueVisionNormalizer:
         y_px: int,
         center_x_px: int,
         max_half_width_px: int,
-    ) -> Optional[float]:
+    ) -> float | None:
         h, w, _ = bgr_image.shape
         if y_px < 0 or y_px >= h:
             return None
@@ -225,9 +211,7 @@ class PhysiqueVisionNormalizer:
 
     @staticmethod
     def _encode_webp(bgr_image: np.ndarray, quality: int = 88) -> bytes:
-        ok, buf = cv2.imencode(
-            ".webp", bgr_image, [int(cv2.IMWRITE_WEBP_QUALITY), quality]
-        )
+        ok, buf = cv2.imencode(".webp", bgr_image, [int(cv2.IMWRITE_WEBP_QUALITY), quality])
         if not ok:
             raise RuntimeError("Failed to encode normalized image to WebP.")
         return buf.tobytes()

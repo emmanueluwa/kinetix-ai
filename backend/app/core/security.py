@@ -46,12 +46,8 @@ class AuthenticatedUser(BaseModel):
 def get_signing_key(settings: Settings) -> str:
     """Validate and return the normalized JWT HMAC signing key."""
     secret = settings.secret_key.get_secret_value().strip()
-    if settings.app_env == "production" and (
-        len(secret) < 32 or secret.lower() in _WEAK_SECRETS
-    ):
-        raise RuntimeError(
-            "SECRET_KEY must be set to a strong random secret (>=32 chars) in production."
-        )
+    if settings.app_env == "production" and (len(secret) < 32 or secret.lower() in _WEAK_SECRETS):
+        raise RuntimeError("SECRET_KEY must be set to a strong random secret (>=32 chars) in production.")
     return secret
 
 
@@ -82,7 +78,8 @@ def create_access_token(
 
 
 def _verify_google_id_token_sync(raw_token: str, audience: str) -> dict[str, Any]:
-    claims = google_id_token.verify_oauth2_token(
+    verify_fn: Any = google_id_token.verify_oauth2_token
+    claims = verify_fn(
         raw_token,
         google_requests.Request(),
         audience=audience,
@@ -139,9 +136,7 @@ async def verify_google_identity(
             detail="Google token missing subject.",
         )
 
-    if claims.get("email_verified") is not True or not isinstance(
-        claims.get("email"), str
-    ):
+    if claims.get("email_verified") is not True or not isinstance(claims.get("email"), str):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Verified Google email address is required.",
@@ -149,12 +144,7 @@ async def verify_google_identity(
 
     google_jti = claims.get("jti")
     google_exp = claims.get("exp")
-    if (
-        redis_client is not None
-        and isinstance(google_jti, str)
-        and google_jti
-        and isinstance(google_exp, (int, float))
-    ):
+    if redis_client is not None and isinstance(google_jti, str) and google_jti and isinstance(google_exp, (int, float)):
         ttl = max(60, int(google_exp) - int(time.time()) + 30)
         try:
             was_set = await redis_client.set(
@@ -170,12 +160,12 @@ async def verify_google_identity(
                 )
         except HTTPException:
             raise
-        except Exception:
+        except Exception as exc:
             if settings.app_env == "production":
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Authentication replay protection unavailable.",
-                )
+                ) from exc
 
     email = claims["email"].strip().lower()
     tenant_user_id = uuid.uuid5(uuid.NAMESPACE_DNS, f"google:{google_sub}")
@@ -187,11 +177,7 @@ def _extract_raw_token(
     credentials: HTTPAuthorizationCredentials | None,
     settings: Settings,
 ) -> str | None:
-    if (
-        credentials
-        and credentials.scheme.lower() == "bearer"
-        and credentials.credentials
-    ):
+    if credentials and credentials.scheme.lower() == "bearer" and credentials.credentials:
         return credentials.credentials.strip()
     cookie_name = getattr(settings, "session_cookie_name", "kinetix_session")
     cookie_val = request.cookies.get(cookie_name)
