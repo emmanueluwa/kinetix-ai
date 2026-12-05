@@ -48,14 +48,14 @@ jobs:
 
       - name: Run unit tests (pytest)
         env:
-          APP_ENV: test
-          SECRET_KEY: ci-test-secret-key-at-least-32-chars-long
-          DATABASE_URL: sqlite+aiosqlite:///:memory:
-          REDIS_URL: redis://localhost:6379/0
-          S3_ENDPOINT_URL: https://example.r2.cloudflarestorage.com
-          S3_ACCESS_KEY_ID: ci-test-access-key
-          S3_SECRET_ACCESS_KEY: ci-test-secret-key
-          GEMINI_API_KEY: ci-test-gemini-key
+          APP_ENV: "test"
+          SECRET_KEY: "ci-test-secret-key-at-least-32-chars-long"
+          DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+          REDIS_URL: "redis://localhost:6379/0"
+          S3_ENDPOINT_URL: "https://example.r2.cloudflarestorage.com"
+          S3_ACCESS_KEY_ID: "ci-test-access-key"
+          S3_SECRET_ACCESS_KEY: "ci-test-secret-key"
+          GEMINI_API_KEY: "ci-test-gemini-key"
         run: uv run pytest
 
       - name: Verify single Alembic head
@@ -68,7 +68,7 @@ jobs:
       run:
         working-directory: frontend
     env:
-      NEXT_PUBLIC_API_BASE_URL: https://kinetix-ai-4m0y.onrender.com
+      NEXT_PUBLIC_API_BASE_URL: "https://kinetix-ai-4m0y.onrender.com"
       NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ secrets.NEXT_PUBLIC_GOOGLE_CLIENT_ID }}
     steps:
       - name: Checkout repository
@@ -122,7 +122,7 @@ jobs:
         working-directory: backend
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          APP_ENV: production
+          APP_ENV: "production"
           SECRET_KEY: ${{ secrets.SECRET_KEY }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
           S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
@@ -155,7 +155,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          NEXT_PUBLIC_API_BASE_URL: https://kinetix-ai-4m0y.onrender.com
+          NEXT_PUBLIC_API_BASE_URL: "https://kinetix-ai-4m0y.onrender.com"
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ secrets.NEXT_PUBLIC_GOOGLE_CLIENT_ID }}
         run: npx opennextjs-cloudflare build && npx opennextjs-cloudflare deploy
 
