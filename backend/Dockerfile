@@ -12,6 +12,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-install-project --no-dev
 
 COPY app ./app
+COPY models ./models
 COPY alembic.ini ./
 COPY alembic ./alembic
 
@@ -30,6 +31,7 @@ WORKDIR /app
 
 COPY --from=builder --chown=appuser:appgroup /app/.venv /app/.venv
 COPY --from=builder --chown=appuser:appgroup /app/app /app/app
+COPY --from=builder --chown=appuser:appgroup /app/models /app/models
 COPY --from=builder --chown=appuser:appgroup /app/alembic.ini /app/alembic.ini
 COPY --from=builder --chown=appuser:appgroup /app/alembic /app/alembic
 
