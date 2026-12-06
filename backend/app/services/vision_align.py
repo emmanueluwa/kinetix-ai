@@ -55,8 +55,9 @@ class PhysiqueVisionNormalizer:
         self._landmarker: mp_vision.PoseLandmarker | None = mp_vision.PoseLandmarker.create_from_options(options)
 
     def close(self) -> None:
-        if self._landmarker is not None:
-            self._landmarker.close()
+        landmarker = getattr(self, "_landmarker", None)
+        if landmarker is not None:
+            landmarker.close()
             self._landmarker = None
 
     def __del__(self) -> None:
