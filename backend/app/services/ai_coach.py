@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 from datetime import date
 from enum import StrEnum
@@ -12,6 +14,8 @@ from pydantic_ai.providers.xai import XaiProvider
 from pydantic_ai.settings import ModelSettings
 
 from app.core.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 
 class CoachingVerdict(StrEnum):
@@ -440,8 +444,16 @@ class AICoachService:
                 ]
             )
 
-        result = await self._assessment_agent.run(content)
-        return result.output
+        timeout_s = max(5.0, float(self.settings.ai_timeout_seconds))
+        try:
+            result = await asyncio.wait_for(
+                self._assessment_agent.run(content),
+                timeout=timeout_s,
+            )
+            return result.output
+        except (Exception, asyncio.CancelledError):
+            logger.warning("evaluate_checkin failed or cancelled after %.1fs", timeout_s, exc_info=True)
+            raise
 
     async def analyze_physique(
         self,
@@ -473,13 +485,29 @@ class AICoachService:
                 ]
             )
 
-        result = await self._physique_agent.run(content)
-        return result.output
+        timeout_s = max(5.0, float(self.settings.ai_timeout_seconds))
+        try:
+            result = await asyncio.wait_for(
+                self._physique_agent.run(content),
+                timeout=timeout_s,
+            )
+            return result.output
+        except (Exception, asyncio.CancelledError):
+            logger.warning("analyze_physique failed or cancelled after %.1fs", timeout_s, exc_info=True)
+            raise
 
     async def generate_daily_workout(
         self,
         *,
         coaching_context: str,
     ) -> WorkoutPlanOutput:
-        result = await self._workout_agent.run(coaching_context)
-        return result.output
+        timeout_s = max(5.0, float(self.settings.ai_timeout_seconds))
+        try:
+            result = await asyncio.wait_for(
+                self._workout_agent.run(coaching_context),
+                timeout=timeout_s,
+            )
+            return result.output
+        except (Exception, asyncio.CancelledError):
+            logger.warning("generate_daily_workout failed or cancelled after %.1fs", timeout_s, exc_info=True)
+            raise

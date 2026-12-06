@@ -119,22 +119,26 @@ export function useKinetixWorkspace() {
 
   useEffect(() => {
     registerUnauthorizedHandler((reason) => {
-      const surfaceBanner =
-        hasVerifiedSessionRef.current &&
+      const wasAuthenticated = hasVerifiedSessionRef.current;
+      hasVerifiedSessionRef.current = false;
+      setToken(null);
+      setSignedInEmail(null);
+      setStatusMessage("Ready");
+
+      const explicitReason =
         typeof reason === "string" &&
         reason.trim().length > 0 &&
         !/invalid or expired authentication token/i.test(reason) &&
         !/missing authentication token/i.test(reason);
 
-      clearWorkspaceState(
-        "Ready",
-        surfaceBanner
-          ? "Your session expired. Sign in with Google to continue."
-          : null,
-      );
+      if (wasAuthenticated || explicitReason) {
+        setErrorMessage("Your session expired. Sign in with Google to continue.");
+      } else {
+        setErrorMessage(null);
+      }
     });
     return () => registerUnauthorizedHandler(null);
-  }, [clearWorkspaceState]);
+  }, []);
 
   const loadHistory = useCallback(
     async (authToken: string, sortOrder: SortDirection) => {

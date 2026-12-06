@@ -361,9 +361,12 @@ function toUserFriendlyNetworkError(err: unknown): Error {
   if (err instanceof UnauthorizedError) {
     return err;
   }
-  if (err instanceof DOMException && err.name === "TimeoutError") {
+  if (
+    err instanceof DOMException &&
+    (err.name === "TimeoutError" || err.name === "AbortError")
+  ) {
     return new Error(
-      "Generating your workout took longer than expected. Please try again.",
+      "The request took longer than expected (possibly due to server warm-up). Please try again.",
     );
   }
   if (err instanceof TypeError) {
@@ -382,6 +385,18 @@ function toUserFriendlyNetworkError(err: unknown): Error {
   return err instanceof Error
     ? err
     : new Error("Something went wrong while contacting the server.");
+}
+
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+function isTransientNetworkError(err: unknown): boolean {
+  if (err instanceof TypeError) {
+    return true;
+  }
+  return (
+    err instanceof Error &&
+    err.message.toLowerCase().includes("networkerror")
+  );
 }
 
 async function handleFailedResponse(response: Response): Promise<never> {
@@ -417,23 +432,43 @@ export async function authedFetch(
     headers.set("Content-Type", "application/json");
   }
 
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      headers,
-      cache: "no-store",
-      credentials: init.credentials ?? "include",
-      signal: init.signal ?? AbortSignal.timeout(timeoutMs),
-    });
-  } catch (err) {
-    throw toUserFriendlyNetworkError(err);
-  }
+  const method = (init.method ?? "GET").toUpperCase();
+  const maxAttempts = method === "GET" && !init.signal ? 2 : 1;
 
-  if (!response.ok) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE_URL}${path}`, {
+        ...init,
+        headers,
+        cache: "no-store",
+        credentials: init.credentials ?? "include",
+        signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      if (attempt < maxAttempts && isTransientNetworkError(err)) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        continue;
+      }
+      throw toUserFriendlyNetworkError(err);
+    }
+
+    if (response.ok) {
+      return response;
+    }
+
+    if (
+      attempt < maxAttempts &&
+      TRANSIENT_GATEWAY_STATUSES.has(response.status)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      continue;
+    }
+
     await handleFailedResponse(response);
   }
-  return response;
+
+  throw new Error("Unable to reach the server right now. Check your connection and try again.");
 }
 
 export interface ActivateSavedWorkoutInput {

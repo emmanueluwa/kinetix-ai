@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import posixpath
 import re
@@ -654,19 +655,26 @@ async def process_and_analyze_photo(
     )
 
     try:
-        assessment: PhysiqueAssessment = await coach.evaluate_checkin(
-            current_webp=norm_result.aligned_image_bytes,
-            previous_webp=previous_webp,
-            baseline_webp=baseline_webp,
-            goal_summary=goal_with_metrics,
-            preferred_style=profile.preferred_style,
-            adherence_summary=adherence_summary,
-            days_since_previous=days_since_previous,
+        assessment: PhysiqueAssessment = await asyncio.wait_for(
+            coach.evaluate_checkin(
+                current_webp=norm_result.aligned_image_bytes,
+                previous_webp=previous_webp,
+                baseline_webp=baseline_webp,
+                goal_summary=goal_with_metrics,
+                preferred_style=profile.preferred_style,
+                adherence_summary=adherence_summary,
+                days_since_previous=days_since_previous,
+            ),
+            timeout=35.0,
         )
         assessment_dict = assessment.model_dump(mode="json")
         assessment_dict["body_composition_summary"] = assessment.current_shape_summary
         assessment_dict["recommended_training_focus"] = assessment.workout_adjustment.priority_muscle_groups
-    except Exception:
+    except (Exception, asyncio.CancelledError):
+        logger.warning(
+            "evaluate_checkin timed out, cancelled, or failed; using fallback assessment",
+            exc_info=True,
+        )
         assessment_dict = coach.build_fallback_assessment(
             role_label=body.role.value,
             goal_summary=profile.goal_summary,
@@ -865,8 +873,15 @@ async def generate_workout_plan(
     )
 
     try:
-        plan_output: WorkoutPlanOutput = await coach.generate_daily_workout(coaching_context=coaching_context)
-    except Exception:
+        plan_output: WorkoutPlanOutput = await asyncio.wait_for(
+            coach.generate_daily_workout(coaching_context=coaching_context),
+            timeout=25.0,
+        )
+    except (Exception, asyncio.CancelledError):
+        logger.warning(
+            "generate_daily_workout timed out, cancelled, or failed; using fallback workout",
+            exc_info=True,
+        )
         plan_output = coach.build_fallback_workout(
             plan_date=today,
             goal_summary=profile.goal_summary,
