@@ -1,7 +1,9 @@
+import logging
 import posixpath
 import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
@@ -24,6 +26,8 @@ from app.services.ai_coach import (
 )
 from app.services.storage import ObjectStorageService
 from app.services.vision_align import PhysiqueVisionNormalizer
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["kinetix-v1"])
 
@@ -48,6 +52,7 @@ def get_storage(
     return ObjectStorageService(settings)
 
 
+@lru_cache(maxsize=1)
 def get_normalizer() -> PhysiqueVisionNormalizer:
     return PhysiqueVisionNormalizer()
 
@@ -569,12 +574,40 @@ async def process_and_analyze_photo(
 
     profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
 
-    raw_bytes = storage.download_bytes(validated_key)
-    sanitized_bytes = storage.strip_exif_and_encode_webp(raw_bytes)
-    norm_result = normalizer.normalize_and_measure(sanitized_bytes)
+    try:
+        raw_bytes = storage.download_bytes(validated_key)
+    except Exception as exc:
+        logger.warning("Failed to download raw photo %s for user %s: %s", validated_key, user.user_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Uploaded raw photo was not found in storage. Please upload the photo again.",
+        ) from exc
+
+    try:
+        sanitized_bytes = storage.strip_exif_and_encode_webp(raw_bytes)
+        norm_result = normalizer.normalize_and_measure(sanitized_bytes)
+    except ValueError as exc:
+        logger.warning("Invalid image payload during photo processing for user %s: %s", user.user_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Uploaded file could not be decoded as a valid image.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Vision normalization failed for user %s: %s", user.user_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Pose alignment failed while processing the photo.",
+        ) from exc
 
     aligned_key = f"users/{user.user_id}/aligned/{uuid.uuid4()}.webp"
-    storage.upload_bytes(aligned_key, norm_result.aligned_image_bytes, content_type="image/webp")
+    try:
+        storage.upload_bytes(aligned_key, norm_result.aligned_image_bytes, content_type="image/webp")
+    except Exception as exc:
+        logger.exception("Failed to upload aligned photo %s for user %s: %s", aligned_key, user.user_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to store aligned photo in object storage.",
+        ) from exc
 
     latest_stmt = (
         select(PhysiquePhoto)
