@@ -197,25 +197,8 @@ export function PhotoCheckinCard({
     setPhotoResult(null);
 
     try {
-      const contentType =
-        selectedFile.type === "image/png" || selectedFile.type === "image/webp"
-          ? selectedFile.type
-          : "image/jpeg";
-
-      onStatusChange("Requesting upload URL...");
-      const presigned = await api.presignPhoto(token, contentType);
-
       onStatusChange("Uploading photo...");
-      const uploadRes = await fetch(presigned.upload_url, {
-        method: "PUT",
-        headers: { "Content-Type": contentType },
-        body: selectedFile,
-      });
-      if (!uploadRes.ok) {
-        throw new Error(
-          `Upload failed (${uploadRes.status}). Verify storage CORS and credentials.`,
-        );
-      }
+      const uploaded = await api.uploadPhoto(token, selectedFile);
 
       onStatusChange("Aligning pose & analyzing...");
       const parsedWeight = weightKg.trim() ? Number(weightKg) : null;
@@ -227,7 +210,7 @@ export function PhotoCheckinCard({
           : null;
 
       const analysis = await api.processPhoto(token, {
-        object_key: presigned.object_key,
+        object_key: uploaded.object_key,
         role: photoRole,
         weight_kg: validWeight,
         user_notes: userNotes.trim() || null,

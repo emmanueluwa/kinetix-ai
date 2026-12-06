@@ -47,6 +47,10 @@ export interface PresignedPhotoResponse {
   expires_in: number;
 }
 
+export interface DirectPhotoUploadResponse {
+  object_key: string;
+}
+
 export interface ProcessPhotoInput {
   object_key: string;
   role: PhotoRole;
@@ -171,6 +175,25 @@ export async function deleteSavedWorkout(
     { method: "DELETE" },
   );
   return response.json() as Promise<UserProfile>;
+}
+
+export async function uploadPhoto(
+  token: string,
+  file: File,
+  timeoutMs = 60_000,
+): Promise<DirectPhotoUploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const response = await authedFetch(
+    "/api/v1/photos/upload",
+    token,
+    {
+      method: "POST",
+      body: formData,
+    },
+    timeoutMs,
+  );
+  return response.json() as Promise<DirectPhotoUploadResponse>;
 }
 
 export async function presignPhoto(
@@ -456,6 +479,7 @@ export const api = {
   getProfile,
   saveProfile,
   deleteSavedWorkout,
+  uploadPhoto,
   presignPhoto,
   processPhoto,
   fetchPhotoHistory,
