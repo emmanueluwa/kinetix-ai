@@ -1,6 +1,6 @@
 import logging
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, cast
 
@@ -118,18 +118,41 @@ def create_app() -> FastAPI:
 
     configure_telemetry(app, settings, db_engine=engine)
 
-    @app.middleware("http")
-    async def security_headers_middleware(
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
-        response: Response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        if request.url.path.startswith("/api/v1/auth/"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
+    class SecurityHeadersMiddleware:
+        def __init__(self, asgi_app: Any) -> None:
+            self.app = asgi_app
+
+        async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+            if scope["type"] != "http":
+                await self.app(scope, receive, send)
+                return
+
+            path: str = scope.get("path", "")
+            is_auth_path = path.startswith("/api/v1/auth/")
+
+            async def send_with_headers(message: dict[str, Any]) -> None:
+                if message["type"] == "http.response.start":
+                    headers = list(message.get("headers", []))
+                    existing = {k.lower() for k, _ in headers}
+
+                    def set_default(name: bytes, value: bytes) -> None:
+                        if name.lower() not in existing:
+                            headers.append((name, value))
+
+                    set_default(b"x-content-type-options", b"nosniff")
+                    set_default(b"x-frame-options", b"DENY")
+                    set_default(b"referrer-policy", b"strict-origin-when-cross-origin")
+
+                    if is_auth_path:
+                        headers = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
+                        headers.append((b"cache-control", b"no-store"))
+
+                    message = {**message, "headers": headers}
+                await send(message)
+
+            await self.app(scope, receive, send_with_headers)
+
+    app.add_middleware(SecurityHeadersMiddleware)
 
     app.add_middleware(
         CORSMiddleware,
