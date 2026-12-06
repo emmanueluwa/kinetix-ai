@@ -1,6 +1,6 @@
 "use client";
 
-import type { DailyWorkout, PhotoAnalysis } from "@/lib/api";
+import type { PhotoAnalysis } from "@/lib/api";
 import {
   PhotoCheckinCard,
   PhotoHistoryCard,
@@ -17,7 +17,6 @@ export interface CheckinsViewProps {
   onStatusChange: (msg: string) => void;
   onError: (msg: string | null) => void;
   onPhotoProcessed: (analysis: PhotoAnalysis | null) => Promise<void> | void;
-  onApplyWorkoutFocus: (focusPrompt: string) => Promise<DailyWorkout | void>;
   onOrderChange: (nextOrder: SortDirection) => Promise<void> | void;
   onRefresh: () => Promise<void>;
   onPhotoDeleted: (deletedPhotoId: string) => Promise<void> | void;
@@ -32,7 +31,6 @@ export function CheckinsView({
   onStatusChange,
   onError,
   onPhotoProcessed,
-  onApplyWorkoutFocus,
   onOrderChange,
   onRefresh,
   onPhotoDeleted,
@@ -44,7 +42,6 @@ export function CheckinsView({
         onStatusChange={onStatusChange}
         onError={onError}
         onPhotoProcessed={(analysis) => onPhotoProcessed(analysis ?? null)}
-        onApplyWorkoutFocus={onApplyWorkoutFocus}
       />
 
       <PhotoHistoryCard

@@ -20,12 +20,6 @@ export interface WorkoutBoardProps {
   onDeleteSavedWorkout?: (workoutId: string) => Promise<void> | void;
   onStatusChange: (msg: string) => void;
   onError: (msg: string | null) => void;
-  externalFocusRequest?: {
-    id: string;
-    prompt: string;
-    autoGenerate?: boolean;
-  } | null;
-  onExternalFocusConsumed?: (requestId: string) => void;
   onWorkoutChange?: (workout: DailyWorkout | null) => void;
   onSessionsChange?: (sessions: DailyWorkout[]) => void;
   showFocusInput?: boolean;
@@ -73,8 +67,6 @@ export function WorkoutBoard({
   onDeleteSavedWorkout,
   onStatusChange,
   onError,
-  externalFocusRequest = null,
-  onExternalFocusConsumed,
   onWorkoutChange,
   onSessionsChange,
   showFocusInput = true,
@@ -133,12 +125,10 @@ export function WorkoutBoard({
 
   const onSessionsChangeRef = useRef(onSessionsChange);
   const onWorkoutChangeRef = useRef(onWorkoutChange);
-  const onExternalFocusConsumedRef = useRef(onExternalFocusConsumed);
   useEffect(() => {
     onSessionsChangeRef.current = onSessionsChange;
     onWorkoutChangeRef.current = onWorkoutChange;
-    onExternalFocusConsumedRef.current = onExternalFocusConsumed;
-  }, [onSessionsChange, onWorkoutChange, onExternalFocusConsumed]);
+  }, [onSessionsChange, onWorkoutChange]);
 
   useEffect(() => {
     if (!token || todayWorkouts) return;
@@ -219,38 +209,6 @@ export function WorkoutBoard({
   useEffect(() => {
     runWorkoutGenerationRef.current = runWorkoutGeneration;
   });
-
-  const [prevFocusRequestId, setPrevFocusRequestId] = useState<string | null>(
-    null,
-  );
-  if (externalFocusRequest && externalFocusRequest.id !== prevFocusRequestId) {
-    setPrevFocusRequestId(externalFocusRequest.id);
-    const nextPrompt = externalFocusRequest.prompt.trim();
-    if (nextPrompt && token) {
-      setSelectedWorkoutId(null);
-      setSessionFocus(nextPrompt);
-    }
-  }
-
-  useEffect(() => {
-    if (!externalFocusRequest || !token) return;
-
-    const nextPrompt = externalFocusRequest.prompt.trim();
-    if (!nextPrompt) {
-      onExternalFocusConsumedRef.current?.(externalFocusRequest.id);
-      return;
-    }
-
-    if (externalFocusRequest.autoGenerate) {
-      void runWorkoutGenerationRef
-        .current(true, nextPrompt, false)
-        .finally(() => {
-          onExternalFocusConsumedRef.current?.(externalFocusRequest.id);
-        });
-    } else {
-      onExternalFocusConsumedRef.current?.(externalFocusRequest.id);
-    }
-  }, [externalFocusRequest, token]);
 
   async function handleGenerateWorkout(
     regenerate: boolean,

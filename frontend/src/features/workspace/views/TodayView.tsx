@@ -12,11 +12,6 @@ export interface TodayViewProps {
   activeWorkout: DailyWorkout | null;
   todayWorkouts?: DailyWorkout[];
   totalCount: number;
-  externalFocusRequest: {
-    id: string;
-    prompt: string;
-    autoGenerate?: boolean;
-  } | null;
   onUseSavedWorkoutDirectly: (
     item: SavedWorkoutPreference,
     options?: { newSession?: boolean },
@@ -25,7 +20,6 @@ export interface TodayViewProps {
   onDeleteSavedWorkout?: (workoutId: string) => Promise<void> | void;
   onStatusChange: (msg: string) => void;
   onError: (msg: string | null) => void;
-  onExternalFocusConsumed: (requestId: string) => void;
   onWorkoutChange: (workout: DailyWorkout | null) => void;
   onSessionsChange?: (sessions: DailyWorkout[]) => void;
 }
@@ -38,13 +32,11 @@ export function TodayView({
   activeWorkout,
   todayWorkouts = [],
   totalCount,
-  externalFocusRequest,
   onUseSavedWorkoutDirectly,
   onDeleteScheduledWorkout,
   onDeleteSavedWorkout,
   onStatusChange,
   onError,
-  onExternalFocusConsumed,
   onWorkoutChange,
   onSessionsChange,
 }: TodayViewProps) {
@@ -112,8 +104,6 @@ export function TodayView({
         onDeleteSavedWorkout={onDeleteSavedWorkout}
         onStatusChange={onStatusChange}
         onError={onError}
-        externalFocusRequest={externalFocusRequest}
-        onExternalFocusConsumed={onExternalFocusConsumed}
         onWorkoutChange={onWorkoutChange}
         onSessionsChange={onSessionsChange}
         showFocusInput={true}

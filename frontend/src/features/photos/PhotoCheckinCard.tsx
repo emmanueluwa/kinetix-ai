@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useId, useState } from "react";
-import { api, type DailyWorkout, type PhotoAnalysis } from "@/lib/api";
+import { api, type PhotoAnalysis } from "@/lib/api";
 import type {
   CoachingVerdict,
   DietAdjustment,
@@ -158,7 +158,6 @@ export interface PhotoCheckinCardProps {
   onStatusChange: (msg: string) => void;
   onError: (msg: string | null) => void;
   onPhotoProcessed: (analysis?: PhotoAnalysis) => Promise<void> | void;
-  onApplyWorkoutFocus?: (focusPrompt: string) => Promise<DailyWorkout | void>;
 }
 
 export function PhotoCheckinCard({
@@ -166,7 +165,6 @@ export function PhotoCheckinCard({
   onStatusChange,
   onError,
   onPhotoProcessed,
-  onApplyWorkoutFocus,
 }: PhotoCheckinCardProps) {
   const titleId = useId();
   const [photoRole, setPhotoRole] = useState<"baseline" | "goal" | "progress">(
@@ -176,7 +174,6 @@ export function PhotoCheckinCard({
   const [userNotes, setUserNotes] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [processingPhoto, setProcessingPhoto] = useState(false);
-  const [applyingWorkout, setApplyingWorkout] = useState(false);
   const [photoResult, setPhotoResult] = useState<PhotoAnalysis | null>(null);
 
   async function handleProcessPhoto(e: React.FormEvent) {
@@ -224,32 +221,6 @@ export function PhotoCheckinCard({
       onStatusChange("Check-in error");
     } finally {
       setProcessingPhoto(false);
-    }
-  }
-
-  async function handleApplyFocus(focusPrompt: string) {
-    if (!onApplyWorkoutFocus || applyingWorkout) return;
-
-    setApplyingWorkout(true);
-    onError(null);
-    onStatusChange("Applying focus to workout...");
-
-    try {
-      const updated = await onApplyWorkoutFocus(focusPrompt);
-      onStatusChange(
-        updated?.focus_area
-          ? `Workout updated: ${updated.focus_area}`
-          : "Workout focus updated",
-      );
-    } catch (err) {
-      onError(
-        err instanceof Error
-          ? err.message
-          : "Failed to apply check-in focus to workout",
-      );
-      onStatusChange("Workout error");
-    } finally {
-      setApplyingWorkout(false);
     }
   }
 
@@ -443,23 +414,6 @@ export function PhotoCheckinCard({
                   </div>
                 </div>
 
-                {onApplyWorkoutFocus && (
-                  <button
-                    type="button"
-                    disabled={!token || applyingWorkout}
-                    onClick={() =>
-                      void handleApplyFocus(
-                        structuredAssessment.workout_adjustment
-                          .next_session_focus_prompt,
-                      )
-                    }
-                    className="rounded-full border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 px-4 py-2 text-xs font-medium text-zinc-100 transition cursor-pointer"
-                  >
-                    {applyingWorkout
-                      ? "Applying Focus..."
-                      : "Apply Focus to Next Workout"}
-                  </button>
-                )}
               </div>
             )}
           </div>

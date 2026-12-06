@@ -103,7 +103,6 @@ export default function KinetixAppPage() {
             activeWorkout={workspace.activeWorkout}
             todayWorkouts={workspace.todayWorkouts}
             totalCount={workspace.totalCount}
-            externalFocusRequest={workspace.externalFocusRequest}
             onUseSavedWorkoutDirectly={async (item, options) => {
               await workspace.handleUseSavedWorkoutDirectly(item, options);
               setActiveTab("today");
@@ -112,11 +111,6 @@ export default function KinetixAppPage() {
             onDeleteSavedWorkout={workspace.handleDeleteSavedWorkout}
             onStatusChange={workspace.setStatusMessage}
             onError={workspace.setErrorMessage}
-            onExternalFocusConsumed={(id) =>
-              workspace.setExternalFocusRequest((curr) =>
-                curr?.id === id ? null : curr,
-              )
-            }
             onWorkoutChange={workspace.setActiveWorkout}
             onSessionsChange={workspace.setTodayWorkouts}
           />
@@ -139,10 +133,6 @@ export default function KinetixAppPage() {
                 workspace.token!,
                 workspace.order,
               );
-            }}
-            onApplyWorkoutFocus={async (focusPrompt) => {
-              setActiveTab("today");
-              return workspace.handleApplyWorkoutFocus(focusPrompt);
             }}
             onOrderChange={workspace.handleOrderChange}
             onRefresh={() =>

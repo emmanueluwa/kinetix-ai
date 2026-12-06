@@ -90,12 +90,6 @@ export function useKinetixWorkspace() {
   const [order, setOrder] = useState<SortDirection>("desc");
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
 
-  const [externalFocusRequest, setExternalFocusRequest] = useState<{
-    id: string;
-    prompt: string;
-    autoGenerate?: boolean;
-  } | null>(null);
-
   const hasVerifiedSessionRef = useRef<boolean>(false);
   const didInitialHydrateRef = useRef<boolean>(false);
 
@@ -381,17 +375,6 @@ export function useKinetixWorkspace() {
     [token],
   );
 
-  const handleApplyWorkoutFocus = useCallback(
-    async (focusPrompt: string): Promise<DailyWorkout | void> => {
-      setExternalFocusRequest({
-        id: `${Date.now()}`,
-        prompt: focusPrompt,
-        autoGenerate: true,
-      });
-    },
-    [],
-  );
-
   return {
     token,
     signedInEmail,
@@ -406,7 +389,6 @@ export function useKinetixWorkspace() {
     totalCount,
     order,
     loadingHistory,
-    externalFocusRequest,
     setStatusMessage,
     setErrorMessage,
     setProfile,
@@ -414,7 +396,6 @@ export function useKinetixWorkspace() {
     setLatestAnalysis,
     setActiveWorkout,
     setTodayWorkouts,
-    setExternalFocusRequest,
     refreshProfileAndHistory,
     loadHistory,
     applyAuthenticatedToken,
@@ -424,6 +405,5 @@ export function useKinetixWorkspace() {
     handleUseSavedWorkoutDirectly,
     handleDeleteScheduledWorkout,
     handleDeleteSavedWorkout,
-    handleApplyWorkoutFocus,
   };
 }
