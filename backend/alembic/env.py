@@ -1,7 +1,6 @@
 import asyncio
 from logging.config import fileConfig
 
-from app.models.photo_checkin import PhotoCheckIn
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
@@ -21,7 +20,6 @@ __all__ = [
     "Base",
     "DailyWorkoutPlan",
     "PhysiquePhoto",
-    "PhotoCheckIn",
     "PhotoRole",
     "UserProfile",
 ]
