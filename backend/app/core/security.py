@@ -18,6 +18,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 _JWT_ALGORITHM = "HS256"
 _ACCESS_TOKEN_TTL_SECONDS = 3600  # 1 hour
+_STRICT_SECRET_ENVS = {"production", "staging"}
 
 _WEAK_SECRETS = {
     "",
@@ -47,8 +48,8 @@ class AuthenticatedUser(BaseModel):
 def get_signing_key(settings: Settings) -> str:
     """Validate and return the normalized JWT HMAC signing key."""
     secret = settings.secret_key.get_secret_value().strip()
-    if settings.app_env == "production" and (len(secret) < 32 or secret.lower() in _WEAK_SECRETS):
-        raise RuntimeError("SECRET_KEY must be set to a strong random secret (>=32 chars) in production.")
+    if settings.app_env in _STRICT_SECRET_ENVS and (len(secret) < 32 or secret.lower() in _WEAK_SECRETS):
+        raise RuntimeError("SECRET_KEY must be set to a strong random secret (>=32 chars) in production/staging.")
     return secret
 
 
@@ -209,7 +210,7 @@ async def get_current_user(
             audience=settings.app_name,
             issuer=settings.app_name,
             leeway=10,
-            options={"require": ["sub", "exp", "iat", "iss", "aud"]},
+            options={"require": ["sub", "exp", "iat", "iss", "aud", "typ"]},
         )
         if payload.get("typ") != "access":
             raise jwt.InvalidTokenError("Invalid token type.")
@@ -238,7 +239,7 @@ class RateLimiter:
         key = f"ratelimit:ai:{user_id}"
         now_ms = int(time.time() * 1000)
         window_start_ms = now_ms - 60_000
-        member = f"{now_ms}:{uuid.uuid4().hex[:8]}"
+        member = f"{now_ms}:{uuid.uuid4().hex}"
 
         eval_coro = cast(
             Awaitable[Any],

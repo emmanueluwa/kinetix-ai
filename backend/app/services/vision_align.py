@@ -14,9 +14,13 @@ from mediapipe.tasks.python import vision as mp_vision
 from PIL import Image, ImageOps
 
 _MAX_LONG_EDGE_PX = 1024
+_MAX_IMAGE_PIXELS = 40_000_000
 _WEBP_QUALITY = 80
 _MIN_TILT_CORRECTION_DEG = 0.25
 _MAX_TILT_CORRECTION_DEG = 25.0
+_MIN_KEYPOINT_VISIBILITY = 0.4
+
+Image.MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS
 
 
 @dataclass
@@ -81,6 +85,8 @@ class PhysiqueVisionNormalizer:
 
     @classmethod
     def _decode_oriented_rgb_bgr(cls, image_bytes: bytes) -> tuple[np.ndarray, np.ndarray]:
+        if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
+            raise ValueError("Image payload is empty or invalid.")
         try:
             with Image.open(io.BytesIO(image_bytes)) as pil_img:
                 transposed = ImageOps.exif_transpose(pil_img).convert("RGB")
@@ -88,6 +94,8 @@ class PhysiqueVisionNormalizer:
                 rgb = np.ascontiguousarray(np.array(capped))
                 bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
                 return rgb, bgr
+        except ValueError:
+            raise
         except Exception as exc:
             raise ValueError("Unable to decode image bytes for pose normalization.") from exc
 
@@ -121,6 +129,13 @@ class PhysiqueVisionNormalizer:
         l_hip = landmarks[23]
         r_hip = landmarks[24]
 
+        vis_l_sh = float(getattr(l_sh, "visibility", 0.0) or 0.0)
+        vis_r_sh = float(getattr(r_sh, "visibility", 0.0) or 0.0)
+        vis_l_hip = float(getattr(l_hip, "visibility", 0.0) or 0.0)
+        vis_r_hip = float(getattr(r_hip, "visibility", 0.0) or 0.0)
+
+        torso_visible = min(vis_l_sh, vis_r_sh, vis_l_hip, vis_r_hip) >= _MIN_KEYPOINT_VISIBILITY
+
         shoulder_width_px = math.hypot((r_sh.x - l_sh.x) * w, (r_sh.y - l_sh.y) * h)
         hip_width_px = math.hypot((r_hip.x - l_hip.x) * w, (r_hip.y - l_hip.y) * h)
 
@@ -132,7 +147,7 @@ class PhysiqueVisionNormalizer:
         center_y = ((l_sh.y + r_sh.y + l_hip.y + r_hip.y) / 4.0) * h
 
         # Skip warp for near-level frames; avoid aggressive rotation on noisy partial detections
-        if _MIN_TILT_CORRECTION_DEG <= abs(tilt_deg) <= _MAX_TILT_CORRECTION_DEG:
+        if torso_visible and _MIN_TILT_CORRECTION_DEG <= abs(tilt_deg) <= _MAX_TILT_CORRECTION_DEG:
             rot_matrix = cv2.getRotationMatrix2D((center_x, center_y), tilt_deg, 1.0)
             aligned = cv2.warpAffine(
                 bgr,
@@ -144,47 +159,52 @@ class PhysiqueVisionNormalizer:
         else:
             aligned = bgr
 
-        sh_mid_x = ((l_sh.x + r_sh.x) / 2.0) * w
-        sh_mid_y = ((l_sh.y + r_sh.y) / 2.0) * h
-        hip_mid_x = ((l_hip.x + r_hip.x) / 2.0) * w
-        hip_mid_y = ((l_hip.y + r_hip.y) / 2.0) * h
+        s_to_w: float | None = None
+        w_to_h: float | None = None
 
-        waist_y = int(round(sh_mid_y + 0.62 * (hip_mid_y - sh_mid_y)))
-        waist_center_x = int(round(sh_mid_x + 0.62 * (hip_mid_x - sh_mid_x)))
-        waist_width_px = self._estimate_horizontal_span_px(
-            aligned,
-            y_px=waist_y,
-            center_x_px=waist_center_x,
-            max_half_width_px=max(int(max(shoulder_width_px, hip_width_px) * 0.75), 30),
-        )
+        if torso_visible:
+            sh_mid_x = ((l_sh.x + r_sh.x) / 2.0) * w
+            sh_mid_y = ((l_sh.y + r_sh.y) / 2.0) * h
+            hip_mid_x = ((l_hip.x + r_hip.x) / 2.0) * w
+            hip_mid_y = ((l_hip.y + r_hip.y) / 2.0) * h
 
-        s_to_w = round(shoulder_width_px / waist_width_px, 3) if waist_width_px and waist_width_px > 1.0 else None
-        w_to_h = round(waist_width_px / hip_width_px, 3) if waist_width_px and hip_width_px > 1.0 else None
+            waist_y = int(round(sh_mid_y + 0.62 * (hip_mid_y - sh_mid_y)))
+            waist_center_x = int(round(sh_mid_x + 0.62 * (hip_mid_x - sh_mid_x)))
+            waist_width_px = self._estimate_horizontal_span_px(
+                aligned,
+                y_px=waist_y,
+                center_x_px=waist_center_x,
+                max_half_width_px=max(int(max(shoulder_width_px, hip_width_px) * 0.75), 30),
+            )
+
+            s_to_w = round(shoulder_width_px / waist_width_px, 3) if waist_width_px and waist_width_px > 1.0 else None
+            w_to_h = round(waist_width_px / hip_width_px, 3) if waist_width_px and hip_width_px > 1.0 else None
 
         keypoints = {
             "left_shoulder": {
                 "x": round(l_sh.x, 4),
                 "y": round(l_sh.y, 4),
-                "visibility": round(getattr(l_sh, "visibility", 0.0) or 0.0, 3),
+                "visibility": round(vis_l_sh, 3),
             },
             "right_shoulder": {
                 "x": round(r_sh.x, 4),
                 "y": round(r_sh.y, 4),
-                "visibility": round(getattr(r_sh, "visibility", 0.0) or 0.0, 3),
+                "visibility": round(vis_r_sh, 3),
             },
             "left_hip": {
                 "x": round(l_hip.x, 4),
                 "y": round(l_hip.y, 4),
-                "visibility": round(getattr(l_hip, "visibility", 0.0) or 0.0, 3),
+                "visibility": round(vis_l_hip, 3),
             },
             "right_hip": {
                 "x": round(r_hip.x, 4),
                 "y": round(r_hip.y, 4),
-                "visibility": round(getattr(r_hip, "visibility", 0.0) or 0.0, 3),
+                "visibility": round(vis_r_hip, 3),
             },
         }
         landmarks_summary = {
             "detected": True,
+            "torso_visible": torso_visible,
             "landmark_count": len(landmarks),
             "tilt_deg": round(tilt_deg, 2),
             "keypoints": keypoints,

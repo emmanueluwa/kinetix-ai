@@ -17,7 +17,12 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.ext.asyncio import AsyncAttrs, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncAttrs,
+    AsyncEngine,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.core.config import get_settings
@@ -187,7 +192,7 @@ def _prepare_asyncpg_url_and_args(raw_url: str) -> tuple[str, dict[str, Any]]:
     return clean_url, connect_args
 
 
-def create_engine_and_sessionmaker() -> tuple[Any, async_sessionmaker[Any]]:
+def create_engine_and_sessionmaker() -> tuple[AsyncEngine, async_sessionmaker[Any]]:
     settings = get_settings()
     db_url, connect_args = _prepare_asyncpg_url_and_args(settings.database_url.get_secret_value())
     engine = create_async_engine(
@@ -195,6 +200,8 @@ def create_engine_and_sessionmaker() -> tuple[Any, async_sessionmaker[Any]]:
         pool_pre_ping=True,
         pool_size=5,
         max_overflow=5,
+        pool_recycle=1800,
+        pool_timeout=15,
         connect_args=connect_args,
     )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -202,6 +203,7 @@ def fake_normalizer() -> MagicMock:
 @pytest.fixture
 def fake_coach() -> MagicMock:
     coach = MagicMock(spec=AICoachService)
+    coach.settings = SimpleNamespace(ai_timeout_seconds=24.0)
     coach.normalize_assessment_payload = AICoachService.normalize_assessment_payload
     coach.build_fallback_assessment = AICoachService.build_fallback_assessment
     coach.build_workout_coaching_context = AICoachService.build_workout_coaching_context
@@ -272,6 +274,10 @@ def _build_test_app(
     fake_coach: MagicMock,
 ) -> FastAPI:
     app = FastAPI()
+    app.state.session_factory = session_factory
+    app.state.storage = fake_storage
+    app.state.normalizer = fake_normalizer
+    app.state.ai_coach = fake_coach
     app.include_router(v1_router)
 
     async def _override_db() -> AsyncIterator[Any]:
@@ -491,6 +497,6 @@ async def test_profile_saved_workouts_persist_and_inject_into_workout_generation
         assert gen_resp.status_code == 200
 
     prompt_sent = fake_coach.generate_daily_workout.call_args.kwargs["coaching_context"]
-    assert "Saved Workouts Library:" in prompt_sent
+    assert "Saved Workouts:" in prompt_sent
     assert "- Runs & Sprints: 6 x 50m sprint repeats plus 3 km steady aerobic pace" in prompt_sent
     assert "- Upper Barbell: Heavy bench press and weighted pull-ups with 2-3 min rest" in prompt_sent

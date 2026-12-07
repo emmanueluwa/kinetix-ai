@@ -31,6 +31,9 @@ class CoachingVerdict(StrEnum):
     DELOAD_RECOVER = "deload_recover"
 
 
+_VALID_VERDICTS = {member.value for member in CoachingVerdict}
+
+
 class WorkoutAdjustment(BaseModel):
     priority_muscle_groups: list[str] = Field(min_length=1, max_length=3)
     volume_and_density_directive: str
@@ -202,9 +205,10 @@ class AICoachService:
         if saved_workouts and isinstance(saved_workouts[0], dict):
             saved_name = str(saved_workouts[0].get("name") or "").strip()
 
-        focus_label = (
+        raw_focus = (
             (session_request or "").strip() or saved_name or f"{preferred_style.replace('_', ' ').title()} Session"
-        )[:120]
+        )
+        focus_label = (raw_focus or "Full Body Session")[:120]
 
         return WorkoutPlanOutput(
             focus_area=focus_label,
@@ -301,6 +305,9 @@ class AICoachService:
             ),
         }
 
+        raw_verdict = str(raw.get("verdict") or "").strip().lower()
+        verdict = raw_verdict if raw_verdict in _VALID_VERDICTS else CoachingVerdict.STAY_THE_COURSE.value
+
         return {
             "current_shape_summary": (
                 raw.get("current_shape_summary")
@@ -317,7 +324,7 @@ class AICoachService:
                 )
             ),
             "gap_to_goal": (raw.get("gap_to_goal") or "Align proportions and conditioning with target goal."),
-            "verdict": raw.get("verdict") or CoachingVerdict.STAY_THE_COURSE.value,
+            "verdict": verdict,
             "workout_adjustment": workout_adjustment,
             "diet_adjustment": diet_adjustment,
         }
@@ -386,6 +393,9 @@ class AICoachService:
         adherence_summary: str,
         days_since_previous: int | None = None,
     ) -> PhysiqueAssessment:
+        if not current_webp:
+            raise ValueError("current_webp must be non-empty.")
+
         days_label = str(days_since_previous) if days_since_previous is not None else "Baseline"
         context_block = (
             f"Goal: {goal_summary}\n"
@@ -431,6 +441,9 @@ class AICoachService:
         goal_webp: bytes | None = None,
         metrics_context: str,
     ) -> PhysiqueCritique:
+        if not current_webp:
+            raise ValueError("current_webp must be non-empty.")
+
         content: list[str | BinaryContent] = [
             metrics_context,
             "Current photo:",

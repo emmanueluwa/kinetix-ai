@@ -12,6 +12,9 @@ from app.core.config import Settings
 
 _DEFAULT_WEBP_QUALITY = 84
 _DEFAULT_WEBP_METHOD = 4
+_MAX_IMAGE_PIXELS = 40_000_000  # ~40 MP decompression bomb guard
+
+Image.MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS
 
 
 @dataclass(frozen=True)
@@ -76,11 +79,12 @@ class ObjectStorageService:
 
     def create_presigned_read_url(self, object_key: str, expires_in: int = 300) -> str:
         """Generate a temporary read URL so private photos are never exposed publicly."""
+        bounded_expiry = max(1, min(int(expires_in), self.settings.presigned_url_expiry_seconds))
         return str(
             self.client.generate_presigned_url(
                 ClientMethod="get_object",
                 Params={"Bucket": self.bucket, "Key": object_key},
-                ExpiresIn=expires_in,
+                ExpiresIn=bounded_expiry,
             )
         )
 
@@ -118,9 +122,10 @@ class ObjectStorageService:
     @staticmethod
     def strip_exif_and_encode_webp(raw_bytes: bytes, max_dimension: int = 1280) -> bytes:
         """Remove EXIF metadata, apply orientation, cap resolution, and encode to WebP."""
+        safe_max = max(64, min(int(max_dimension), 4096))
         with Image.open(io.BytesIO(raw_bytes)) as img:
             oriented = ImageOps.exif_transpose(img).convert("RGB")
-            oriented.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+            oriented.thumbnail((safe_max, safe_max), Image.Resampling.LANCZOS)
 
             # Re-encoding a fresh RGB image without passing EXIF/ICC info strips metadata cleanly.
             buffer = io.BytesIO()

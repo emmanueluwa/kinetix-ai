@@ -95,11 +95,14 @@ async def _run_storage(fn: Any, *args: Any, **kwargs: Any) -> Any:
         return await asyncio.to_thread(fn, *args, **kwargs)
 
 
-def _get_presign_cache(storage: ObjectStorageService) -> dict[str, tuple[float, str]]:
-    cache: dict[str, tuple[float, str]] | None = getattr(storage, "_presign_read_cache", None)
-    if cache is None:
-        cache = {}
-        cast(Any, storage)._presign_read_cache = cache
+def _get_presign_cache(
+    storage: ObjectStorageService,
+) -> dict[str, tuple[float, str]]:
+    raw_cache = getattr(storage, "_presign_read_cache", None)
+    if isinstance(raw_cache, dict):
+        return cast(dict[str, tuple[float, str]], raw_cache)
+    cache: dict[str, tuple[float, str]] = {}
+    cast(Any, storage)._presign_read_cache = cache
     return cache
 
 
@@ -107,12 +110,24 @@ async def _get_presigned_read_url_cached(storage: ObjectStorageService, object_k
     cache = _get_presign_cache(storage)
     now = time.monotonic()
     cached = cache.get(object_key)
-    if cached is not None and cached[0] > now:
+    if (
+        isinstance(cached, tuple)
+        and len(cached) == 2
+        and isinstance(cached[0], (int, float))
+        and isinstance(cached[1], str)
+        and cached[0] > now
+    ):
         return cached[1]
 
     url = cast(str, await _run_storage(storage.create_presigned_read_url, object_key))
     if len(cache) >= _PRESIGN_READ_CACHE_MAX_ENTRIES:
-        expired_keys = [k for k, (exp, _) in cache.items() if exp <= now]
+        expired_keys = [
+            k
+            for k, entry in cache.items()
+            if not (
+                isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[0], (int, float)) and entry[0] > now
+            )
+        ]
         for k in expired_keys:
             cache.pop(k, None)
         if len(cache) >= _PRESIGN_READ_CACHE_MAX_ENTRIES:
@@ -446,6 +461,7 @@ async def list_todays_workouts(
 )
 async def delete_workout_plan(
     plan_id: uuid.UUID,
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> None:
@@ -456,8 +472,10 @@ async def delete_workout_plan(
             detail="Workout plan not found.",
         )
 
+    plan_date = plan.plan_date
     await db.delete(plan)
     await db.commit()
+    await _invalidate_workout_ctx(_get_valkey_client(request), user.user_id, plan_date)
 
 
 @router.post(
@@ -466,6 +484,7 @@ async def delete_workout_plan(
 )
 async def activate_saved_workout(
     body: ActivateSavedWorkoutRequest,
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DailyWorkoutResponse:
@@ -529,6 +548,7 @@ async def activate_saved_workout(
         await db.commit()
         await db.refresh(plan)
 
+    await _invalidate_workout_ctx(_get_valkey_client(request), user.user_id, today)
     return _serialize_workout_plan(plan)
 
 
@@ -595,9 +615,15 @@ async def _fetch_latest_analyzed_photo_read(session_factory: Any, user_id: uuid.
         return cast(PhysiquePhoto | None, result)
 
 
-async def _fetch_baseline_photo_read(session_factory: Any, photo_id: uuid.UUID) -> PhysiquePhoto | None:
+async def _fetch_baseline_photo_read(
+    session_factory: Any, user_id: uuid.UUID, photo_id: uuid.UUID
+) -> PhysiquePhoto | None:
     async with session_factory() as read_db:
-        result = await read_db.get(PhysiquePhoto, photo_id)
+        stmt = select(PhysiquePhoto).where(
+            PhysiquePhoto.id == photo_id,
+            PhysiquePhoto.user_id == user_id,
+        )
+        result = (await read_db.execute(stmt)).scalar_one_or_none()
         return cast(PhysiquePhoto | None, result)
 
 
@@ -840,6 +866,8 @@ async def process_and_analyze_photo(
 
     session_factory = getattr(request.app.state, "session_factory", None)
     if session_factory is None:
+        _invalidate_presigned_read_url(storage, aligned_key)
+        await _run_storage(storage.delete_object_best_effort, aligned_key)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Database session factory is not initialized.",
@@ -849,7 +877,7 @@ async def process_and_analyze_photo(
         previous_photo, adherence_summary, queried_base_photo = await asyncio.gather(
             _fetch_latest_photo_read(session_factory, user.user_id),
             _fetch_adherence_read(session_factory, user.user_id),
-            _fetch_baseline_photo_read(session_factory, profile.baseline_photo_id),
+            _fetch_baseline_photo_read(session_factory, user.user_id, profile.baseline_photo_id),
         )
     else:
         previous_photo, adherence_summary = await asyncio.gather(
@@ -940,28 +968,34 @@ async def process_and_analyze_photo(
             days_since_previous=days_since_previous,
         )
 
-    photo = PhysiquePhoto(
-        user_id=user.user_id,
-        role=body.role,
-        raw_storage_key=validated_key,
-        aligned_storage_key=aligned_key,
-        weight_kg=body.weight_kg,
-        user_notes=body.user_notes,
-        shoulder_to_waist_ratio=norm_result.shoulder_to_waist_ratio,
-        waist_to_hip_ratio=norm_result.waist_to_hip_ratio,
-        pose_landmarks=norm_result.landmarks_summary,
-        ai_analysis=assessment_dict,
-    )
-    db.add(photo)
-    await db.flush()
+    try:
+        photo = PhysiquePhoto(
+            user_id=user.user_id,
+            role=body.role,
+            raw_storage_key=validated_key,
+            aligned_storage_key=aligned_key,
+            weight_kg=body.weight_kg,
+            user_notes=body.user_notes,
+            shoulder_to_waist_ratio=norm_result.shoulder_to_waist_ratio,
+            waist_to_hip_ratio=norm_result.waist_to_hip_ratio,
+            pose_landmarks=norm_result.landmarks_summary,
+            ai_analysis=assessment_dict,
+        )
+        db.add(photo)
+        await db.flush()
 
-    if body.role == PhotoRole.BASELINE:
-        profile.baseline_photo_id = photo.id
-    elif body.role == PhotoRole.GOAL:
-        profile.goal_photo_id = photo.id
+        if body.role == PhotoRole.BASELINE:
+            profile.baseline_photo_id = photo.id
+        elif body.role == PhotoRole.GOAL:
+            profile.goal_photo_id = photo.id
 
-    await db.commit()
-    await db.refresh(photo)
+        await db.commit()
+        await db.refresh(photo)
+    except Exception:
+        _invalidate_presigned_read_url(storage, aligned_key)
+        await _run_storage(storage.delete_object_best_effort, aligned_key)
+        raise
+
     await _invalidate_workout_ctx(_get_valkey_client(request), user.user_id)
 
     aligned_preview_url = await _get_presigned_read_url_cached(storage, aligned_key)

@@ -1,15 +1,15 @@
+import importlib
 import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 
 import valkey.asyncio as valkey
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from app.api.v1.endpoints import router as v1_router
 from app.core.config import Settings, get_settings
 from app.core.security import (
     create_access_token,
@@ -23,6 +23,16 @@ from app.services.storage import ObjectStorageService
 from app.services.vision_align import PhysiqueVisionNormalizer
 
 logger = logging.getLogger(__name__)
+
+_SameSitePolicy = Literal["lax", "strict", "none"]
+
+
+def _load_v1_router() -> APIRouter:
+    mod = importlib.import_module("app.api.v1.endpoints")
+    router_obj = getattr(mod, "router", None)
+    if not isinstance(router_obj, APIRouter):
+        raise RuntimeError("app.api.v1.endpoints.router is not initialized.")
+    return router_obj
 
 
 class DevTokenResponse(BaseModel):
@@ -47,9 +57,17 @@ class LogoutResponse(BaseModel):
     status: str = "logged_out"
 
 
-def _cookie_params(request: Request, app_settings: Settings) -> dict[str, object]:
-    cookie_name = getattr(app_settings, "session_cookie_name", "kinetix_session")
-    cookie_samesite = getattr(app_settings, "session_cookie_samesite", "none")
+def _normalize_samesite(raw_value: Any) -> _SameSitePolicy:
+    if isinstance(raw_value, str):
+        normalized = raw_value.strip().lower()
+        if normalized in ("lax", "strict", "none"):
+            return cast(_SameSitePolicy, normalized)
+    return "none"
+
+
+def _cookie_params(request: Request, app_settings: Settings) -> dict[str, Any]:
+    cookie_name = str(getattr(app_settings, "session_cookie_name", "kinetix_session"))
+    cookie_samesite = _normalize_samesite(getattr(app_settings, "session_cookie_samesite", "none"))
     cookie_domain = getattr(app_settings, "session_cookie_domain", None)
     is_https = request.url.scheme == "https" or app_settings.app_env != "development"
     secure = True if cookie_samesite == "none" else is_https
@@ -73,6 +91,41 @@ async def _close_service(service: Any | None) -> None:
             if hasattr(result, "__await__"):
                 await result
             return
+
+
+class _SecurityHeadersMiddleware:
+    def __init__(self, asgi_app: Any) -> None:
+        self.app = asgi_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path: str = scope.get("path", "")
+        is_auth_path = path.startswith("/api/v1/auth/")
+
+        async def send_with_headers(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                existing = {k.lower() for k, _ in headers}
+
+                def set_default(name: bytes, value: bytes) -> None:
+                    if name.lower() not in existing:
+                        headers.append((name, value))
+
+                set_default(b"x-content-type-options", b"nosniff")
+                set_default(b"x-frame-options", b"DENY")
+                set_default(b"referrer-policy", b"strict-origin-when-cross-origin")
+
+                if is_auth_path:
+                    headers = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
+                    headers.append((b"cache-control", b"no-store"))
+
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 def create_app() -> FastAPI:
@@ -101,7 +154,10 @@ def create_app() -> FastAPI:
             app.state.normalizer = PhysiqueVisionNormalizer()
         except Exception as exc:
             app.state.normalizer = None
-            logger.warning("PhysiqueVisionNormalizer initialization failed at startup: %s", exc)
+            logger.warning(
+                "PhysiqueVisionNormalizer initialization failed at startup: %s",
+                exc,
+            )
 
         valkey_client: valkey.Valkey | None = None
         try:
@@ -131,15 +187,18 @@ def create_app() -> FastAPI:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
 
-        yield
-
-        await _close_service(getattr(app.state, "normalizer", None))
-        await _close_service(getattr(app.state, "ai_coach", None))
-        await _close_service(getattr(app.state, "storage", None))
-        active_client: valkey.Valkey | None = getattr(app.state, "valkey", None) or getattr(app.state, "redis", None)
-        if active_client is not None:
-            await active_client.aclose()
-        await engine.dispose()
+        try:
+            yield
+        finally:
+            await _close_service(getattr(app.state, "normalizer", None))
+            await _close_service(getattr(app.state, "ai_coach", None))
+            await _close_service(getattr(app.state, "storage", None))
+            active_client: valkey.Valkey | None = getattr(app.state, "valkey", None) or getattr(
+                app.state, "redis", None
+            )
+            if active_client is not None:
+                await active_client.aclose()
+            await engine.dispose()
 
     is_prod = settings.app_env == "production"
     app = FastAPI(
@@ -153,42 +212,7 @@ def create_app() -> FastAPI:
     )
 
     configure_telemetry(app, settings, db_engine=engine)
-
-    class SecurityHeadersMiddleware:
-        def __init__(self, asgi_app: Any) -> None:
-            self.app = asgi_app
-
-        async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-            if scope["type"] != "http":
-                await self.app(scope, receive, send)
-                return
-
-            path: str = scope.get("path", "")
-            is_auth_path = path.startswith("/api/v1/auth/")
-
-            async def send_with_headers(message: dict[str, Any]) -> None:
-                if message["type"] == "http.response.start":
-                    headers = list(message.get("headers", []))
-                    existing = {k.lower() for k, _ in headers}
-
-                    def set_default(name: bytes, value: bytes) -> None:
-                        if name.lower() not in existing:
-                            headers.append((name, value))
-
-                    set_default(b"x-content-type-options", b"nosniff")
-                    set_default(b"x-frame-options", b"DENY")
-                    set_default(b"referrer-policy", b"strict-origin-when-cross-origin")
-
-                    if is_auth_path:
-                        headers = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
-                        headers.append((b"cache-control", b"no-store"))
-
-                    message = {**message, "headers": headers}
-                await send(message)
-
-            await self.app(scope, receive, send_with_headers)
-
-    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(_SecurityHeadersMiddleware)
 
     app.add_middleware(
         CORSMiddleware,
@@ -217,7 +241,7 @@ def create_app() -> FastAPI:
             app_settings,
             redis_client=valkey_client,
         )
-        expires_in = getattr(app_settings, "access_token_expire_minutes", 60) * 60
+        expires_in = max(60, int(getattr(app_settings, "access_token_expire_minutes", 60) * 60))
         access_token = create_access_token(
             user_id=tenant_user_id,
             email=email,
@@ -230,7 +254,7 @@ def create_app() -> FastAPI:
             value=access_token,
             max_age=expires_in,
             expires=expires_in,
-            **cookie_cfg,  # type: ignore[arg-type]
+            **cookie_cfg,
         )
 
         return AuthTokenResponse(
@@ -252,16 +276,16 @@ def create_app() -> FastAPI:
     ) -> LogoutResponse:
         cookie_cfg = _cookie_params(request, app_settings)
         response.delete_cookie(
-            key=str(cookie_cfg["key"]),
-            path=str(cookie_cfg["path"]),
-            domain=cookie_cfg["domain"],  # type: ignore[arg-type]
-            secure=bool(cookie_cfg["secure"]),
-            httponly=bool(cookie_cfg["httponly"]),
-            samesite=cookie_cfg["samesite"],  # type: ignore[arg-type]
+            key=cookie_cfg["key"],
+            path=cookie_cfg["path"],
+            domain=cookie_cfg["domain"],
+            secure=cookie_cfg["secure"],
+            httponly=cookie_cfg["httponly"],
+            samesite=cookie_cfg["samesite"],
         )
         return LogoutResponse()
 
-    app.include_router(v1_router)
+    app.include_router(_load_v1_router())
 
     @app.get("/health", tags=["system"])
     async def healthcheck() -> dict[str, str]:
@@ -270,7 +294,9 @@ def create_app() -> FastAPI:
     if settings.app_env == "development":
 
         @app.post("/dev/token", response_model=DevTokenResponse, tags=["dev"])
-        async def issue_dev_token(user_id: uuid.UUID | None = None) -> DevTokenResponse:
+        async def issue_dev_token(
+            user_id: uuid.UUID | None = None,
+        ) -> DevTokenResponse:
             resolved_user_id = user_id or uuid.UUID("11111111-1111-1111-1111-111111111111")
             token = create_access_token(
                 user_id=resolved_user_id,

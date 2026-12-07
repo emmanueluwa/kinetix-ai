@@ -82,6 +82,21 @@ class Settings(BaseSettings):
             return [str(item).strip().rstrip("/") for item in value if str(item).strip()]
         return ["http://localhost:3000"]
 
+    @field_validator("s3_endpoint_url", mode="before")
+    @classmethod
+    def _normalize_s3_endpoint(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().rstrip("/")
+        return value
+
+    @field_validator("session_cookie_name", mode="before")
+    @classmethod
+    def _normalize_cookie_name(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or "kinetix_session"
+        return value
+
     @field_validator("session_cookie_samesite", mode="before")
     @classmethod
     def _normalize_cookie_samesite(cls, value: Any) -> Any:
@@ -91,6 +106,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_settings(self) -> "Settings":
+        if not self.database_url.get_secret_value().strip():
+            raise ValueError("DATABASE_URL must be set and non-empty.")
+        if not self.s3_endpoint_url:
+            raise ValueError("S3_ENDPOINT_URL must be set and non-empty.")
+
         has_valkey = bool(self.valkey_url and self.valkey_url.get_secret_value().strip())
         has_redis = bool(self.redis_url and self.redis_url.get_secret_value().strip())
         if not has_valkey and not has_redis:
