@@ -1,3 +1,4 @@
+import { notifyBackendWaking } from "@/components/Providers";
 import { notifyUnauthorized } from "./authSession";
 
 export type PhotoRole = "baseline" | "progress" | "goal";
@@ -110,6 +111,7 @@ const RAW_API_BASE =
 const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, "");
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const COLD_START_HINT_DELAY_MS = 4_000;
 
 async function parseErrorDetail(response: Response): Promise<string> {
   try {
@@ -127,17 +129,35 @@ async function parseErrorDetail(response: Response): Promise<string> {
 }
 
 export async function issueDevToken(userId?: string): Promise<string> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/auth/dev-token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(userId ? { user_id: userId } : {}),
-  });
-  if (!response.ok) {
-    throw new Error(await parseErrorDetail(response));
+  const coldStartTimer = setTimeout(() => {
+    notifyBackendWaking("Backend is waking up from Render idle state...");
+  }, COLD_START_HINT_DELAY_MS);
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/v1/auth/dev-token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(userId ? { user_id: userId } : {}),
+    });
+    if (!response.ok) {
+      if (TRANSIENT_GATEWAY_STATUSES.has(response.status)) {
+        notifyBackendWaking("Render backend is spinning up...");
+      }
+      throw new Error(await parseErrorDetail(response));
+    }
+    const data = (await response.json()) as { access_token: string };
+    return data.access_token;
+  } catch (err) {
+    if (isTransientNetworkError(err)) {
+      notifyBackendWaking(
+        "Unable to reach backend yet — waiting for Render to boot...",
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(coldStartTimer);
   }
-  const data = (await response.json()) as { access_token: string };
-  return data.access_token;
 }
 
 export async function getProfile(token: string): Promise<UserProfile | null> {
@@ -365,22 +385,25 @@ function toUserFriendlyNetworkError(err: unknown): Error {
     err instanceof DOMException &&
     (err.name === "TimeoutError" || err.name === "AbortError")
   ) {
-    return new Error(
-      "The request took longer than expected (possibly due to server warm-up). Please try again.",
-    );
+    const message =
+      "The request took longer than expected (possibly due to server warm-up). Please try again.";
+    notifyBackendWaking(message);
+    return new Error(message);
   }
   if (err instanceof TypeError) {
-    return new Error(
-      "Unable to reach the server right now. Check your connection and try again.",
-    );
+    const message =
+      "Unable to reach the server right now. Check your connection and try again.";
+    notifyBackendWaking(message);
+    return new Error(message);
   }
   if (
     err instanceof Error &&
     err.message.toLowerCase().includes("networkerror")
   ) {
-    return new Error(
-      "Unable to reach the server right now. Check your connection and try again.",
-    );
+    const message =
+      "Unable to reach the server right now. Check your connection and try again.";
+    notifyBackendWaking(message);
+    return new Error(message);
   }
   return err instanceof Error
     ? err
@@ -394,8 +417,7 @@ function isTransientNetworkError(err: unknown): boolean {
     return true;
   }
   return (
-    err instanceof Error &&
-    err.message.toLowerCase().includes("networkerror")
+    err instanceof Error && err.message.toLowerCase().includes("networkerror")
   );
 }
 
@@ -404,6 +426,11 @@ async function handleFailedResponse(response: Response): Promise<never> {
   if (response.status === 401) {
     notifyUnauthorized(detail);
     throw new UnauthorizedError(detail);
+  }
+  if (TRANSIENT_GATEWAY_STATUSES.has(response.status)) {
+    notifyBackendWaking(
+      "Render backend is spinning up from idle. Hang tight while it finishes starting.",
+    );
   }
   if (response.status >= 500) {
     throw new Error(
@@ -436,6 +463,12 @@ export async function authedFetch(
   const maxAttempts = method === "GET" && !init.signal ? 2 : 1;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const coldStartTimer = setTimeout(() => {
+      notifyBackendWaking(
+        "Render backend is waking up from idle. Watch while the server boots.",
+      );
+    }, COLD_START_HINT_DELAY_MS);
+
     let response: Response;
     try {
       response = await fetch(`${API_BASE_URL}${path}`, {
@@ -447,10 +480,15 @@ export async function authedFetch(
       });
     } catch (err) {
       if (attempt < maxAttempts && isTransientNetworkError(err)) {
+        notifyBackendWaking(
+          "Render backend is waking up from idle. Watch while the server boots.",
+        );
         await new Promise((resolve) => setTimeout(resolve, 600));
         continue;
       }
       throw toUserFriendlyNetworkError(err);
+    } finally {
+      clearTimeout(coldStartTimer);
     }
 
     if (response.ok) {
@@ -461,6 +499,9 @@ export async function authedFetch(
       attempt < maxAttempts &&
       TRANSIENT_GATEWAY_STATUSES.has(response.status)
     ) {
+      notifyBackendWaking(
+        "Render backend is spinning up from idle. Watch while the server boots.",
+      );
       await new Promise((resolve) => setTimeout(resolve, 600));
       continue;
     }
@@ -468,7 +509,9 @@ export async function authedFetch(
     await handleFailedResponse(response);
   }
 
-  throw new Error("Unable to reach the server right now. Check your connection and try again.");
+  throw new Error(
+    "Unable to reach the server right now. Check your connection and try again.",
+  );
 }
 
 export interface ActivateSavedWorkoutInput {
