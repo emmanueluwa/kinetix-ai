@@ -10,7 +10,7 @@ I built this to track my own body transformation using deterministic computer vi
 
 ## Screenshots
 
-| ![](./docs/screenshots/screenshot-1.png) | ![](./docs/screenshots/screenshot-2.png) | ![Daily Workout](./docs/screenshots/screenshot-3.png) |
+| ![](docs/screenshots/screenshot-1.png) | ![](docs/screenshots/screenshot-2.png) | ![Daily Workout](docs/screenshots/screenshot-3.png) |
 
 ---
 
