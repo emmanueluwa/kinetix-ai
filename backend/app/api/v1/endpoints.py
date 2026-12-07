@@ -1,10 +1,11 @@
 import asyncio
+import json
 import logging
 import posixpath
 import re
+import time
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from functools import lru_cache
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
@@ -33,6 +34,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["kinetix-v1"])
 
 MAX_RAW_UPLOAD_BYTES = 12 * 1024 * 1024  # 12 MiB
+_WORKOUT_CTX_CACHE_TTL_SECONDS = 60
+_WORKOUT_CTX_LOCK_TTL_SECONDS = 5
+_MAX_CONCURRENT_STORAGE_OPS = 8
+_STORAGE_SEMAPHORE = asyncio.Semaphore(_MAX_CONCURRENT_STORAGE_OPS)
+_PRESIGN_READ_CACHE_TTL_SECONDS = 240.0
+_PRESIGN_READ_CACHE_MAX_ENTRIES = 2048
 _ALLOWED_UPLOAD_CONTENT_TYPES: dict[str, str] = {
     "image/jpeg": "jpg",
     "image/jpg": "jpg",
@@ -43,25 +50,171 @@ _RAW_OBJECT_KEY_RE = re.compile(r"^users/[0-9a-fA-F-]{36}/raw/[0-9a-fA-F-]{36}\.
 
 
 async def get_db_session(request: Request) -> Any:
-    async with request.app.state.session_factory() as session:
+    session_factory = getattr(request.app.state, "session_factory", None)
+    if session_factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database session factory is not initialized.",
+        )
+    async with session_factory() as session:
         yield session
 
 
 def get_storage(
+    request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ObjectStorageService:
-    return ObjectStorageService(settings)
+    storage: ObjectStorageService | None = getattr(request.app.state, "storage", None)
+    if storage is None:
+        storage = ObjectStorageService(settings)
+        request.app.state.storage = storage
+    return storage
 
 
-@lru_cache(maxsize=1)
-def get_normalizer() -> PhysiqueVisionNormalizer:
-    return PhysiqueVisionNormalizer()
+def get_normalizer(request: Request) -> PhysiqueVisionNormalizer:
+    normalizer: PhysiqueVisionNormalizer | None = getattr(request.app.state, "normalizer", None)
+    if normalizer is None:
+        normalizer = PhysiqueVisionNormalizer()
+        request.app.state.normalizer = normalizer
+    return normalizer
 
 
 def get_ai_coach(
+    request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AICoachService:
-    return AICoachService(settings)
+    coach: AICoachService | None = getattr(request.app.state, "ai_coach", None)
+    if coach is None:
+        coach = AICoachService(settings)
+        request.app.state.ai_coach = coach
+    return coach
+
+
+async def _run_storage(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    async with _STORAGE_SEMAPHORE:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+def _get_presign_cache(storage: ObjectStorageService) -> dict[str, tuple[float, str]]:
+    cache: dict[str, tuple[float, str]] | None = getattr(storage, "_presign_read_cache", None)
+    if cache is None:
+        cache = {}
+        storage._presign_read_cache = cache
+    return cache
+
+
+async def _get_presigned_read_url_cached(storage: ObjectStorageService, object_key: str) -> str:
+    cache = _get_presign_cache(storage)
+    now = time.monotonic()
+    cached = cache.get(object_key)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+
+    url = await _run_storage(storage.create_presigned_read_url, object_key)
+    if len(cache) >= _PRESIGN_READ_CACHE_MAX_ENTRIES:
+        expired_keys = [k for k, (exp, _) in cache.items() if exp <= now]
+        for k in expired_keys:
+            cache.pop(k, None)
+        if len(cache) >= _PRESIGN_READ_CACHE_MAX_ENTRIES:
+            oldest_key = next(iter(cache))
+            cache.pop(oldest_key, None)
+
+    cache[object_key] = (now + _PRESIGN_READ_CACHE_TTL_SECONDS, url)
+    return url
+
+
+def _invalidate_presigned_read_url(storage: ObjectStorageService, object_key: str) -> None:
+    cache = getattr(storage, "_presign_read_cache", None)
+    if isinstance(cache, dict):
+        cache.pop(object_key, None)
+
+
+def _get_valkey_client(request: Request) -> Any | None:
+    return getattr(request.app.state, "valkey", None) or getattr(request.app.state, "redis", None)
+
+
+def _workout_ctx_cache_key(user_id: uuid.UUID, target_date: date) -> str:
+    return f"kinetix:workout_ctx:{user_id}:{target_date.isoformat()}"
+
+
+def _workout_ctx_lock_key(cache_key: str) -> str:
+    return f"{cache_key}:lock"
+
+
+async def _read_cached_workout_ctx(
+    valkey_client: Any | None,
+    cache_key: str,
+) -> dict[str, Any] | None:
+    if valkey_client is None:
+        return None
+    try:
+        raw = await valkey_client.get(cache_key)
+        if not raw:
+            return None
+        parsed = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+        return parsed if isinstance(parsed, dict) else None
+    except Exception as exc:
+        logger.debug("Valkey cache read failed for %s: %s", cache_key, exc)
+        return None
+
+
+async def _write_cached_workout_ctx(
+    valkey_client: Any | None,
+    cache_key: str,
+    payload: dict[str, Any],
+) -> None:
+    if valkey_client is None:
+        return
+    try:
+        serialized = json.dumps(payload, default=str)
+        await valkey_client.set(cache_key, serialized, ex=_WORKOUT_CTX_CACHE_TTL_SECONDS)
+    except Exception as exc:
+        logger.debug("Valkey cache write failed for %s: %s", cache_key, exc)
+
+
+async def _acquire_ctx_lock(
+    valkey_client: Any | None,
+    lock_key: str,
+    token: str,
+) -> bool:
+    if valkey_client is None:
+        return True
+    try:
+        acquired = await valkey_client.set(lock_key, token, ex=_WORKOUT_CTX_LOCK_TTL_SECONDS, nx=True)
+        return bool(acquired)
+    except Exception as exc:
+        logger.debug("Valkey lock acquire failed for %s: %s", lock_key, exc)
+        return True
+
+
+async def _release_ctx_lock(
+    valkey_client: Any | None,
+    lock_key: str,
+    token: str,
+) -> None:
+    if valkey_client is None:
+        return
+    try:
+        current = await valkey_client.get(lock_key)
+        if current == token:
+            await valkey_client.delete(lock_key)
+    except Exception as exc:
+        logger.debug("Valkey lock release failed for %s: %s", lock_key, exc)
+
+
+async def _invalidate_workout_ctx(
+    valkey_client: Any | None,
+    user_id: uuid.UUID,
+    target_date: date | None = None,
+) -> None:
+    if valkey_client is None:
+        return
+    day = target_date or date.today()
+    cache_key = _workout_ctx_cache_key(user_id, day)
+    try:
+        await valkey_client.delete(cache_key)
+    except Exception as exc:
+        logger.debug("Valkey cache invalidate failed for %s: %s", cache_key, exc)
 
 
 def _validate_tenant_raw_object_key(object_key: str, user_id: uuid.UUID) -> str:
@@ -415,6 +568,41 @@ async def _compute_adherence_summary(db: AsyncSession, user_id: uuid.UUID) -> st
     )
 
 
+async def _fetch_latest_photo_read(session_factory: Any, user_id: uuid.UUID) -> PhysiquePhoto | None:
+    async with session_factory() as read_db:
+        stmt = (
+            select(PhysiquePhoto)
+            .where(PhysiquePhoto.user_id == user_id)
+            .order_by(PhysiquePhoto.created_at.desc())
+            .limit(1)
+        )
+        return (await read_db.execute(stmt)).scalar_one_or_none()
+
+
+async def _fetch_latest_analyzed_photo_read(session_factory: Any, user_id: uuid.UUID) -> PhysiquePhoto | None:
+    async with session_factory() as read_db:
+        stmt = (
+            select(PhysiquePhoto)
+            .where(
+                PhysiquePhoto.user_id == user_id,
+                PhysiquePhoto.ai_analysis.is_not(None),
+            )
+            .order_by(PhysiquePhoto.created_at.desc())
+            .limit(1)
+        )
+        return (await read_db.execute(stmt)).scalar_one_or_none()
+
+
+async def _fetch_baseline_photo_read(session_factory: Any, photo_id: uuid.UUID) -> PhysiquePhoto | None:
+    async with session_factory() as read_db:
+        return await read_db.get(PhysiquePhoto, photo_id)
+
+
+async def _fetch_adherence_read(session_factory: Any, user_id: uuid.UUID) -> str:
+    async with session_factory() as read_db:
+        return await _compute_adherence_summary(read_db, user_id)
+
+
 async def _get_or_create_profile(db: AsyncSession, user_id: uuid.UUID, *, flush_only: bool = False) -> UserProfile:
     profile = await db.get(UserProfile, user_id)
     if profile is None:
@@ -446,6 +634,14 @@ def _normalize_saved_workouts(
     return normalized
 
 
+def _normalize_photo_pipeline(
+    storage: ObjectStorageService,
+    normalizer: PhysiqueVisionNormalizer,
+    raw_bytes: bytes,
+) -> Any:
+    return normalizer.normalize_and_measure(raw_bytes)
+
+
 @router.get("/profile", response_model=ProfileResponse)
 async def get_profile(
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
@@ -458,6 +654,7 @@ async def get_profile(
 @router.put("/profile", response_model=ProfileResponse)
 async def upsert_profile(
     body: ProfileUpsertRequest,
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ProfileResponse:
@@ -471,6 +668,7 @@ async def upsert_profile(
 
     await db.commit()
     await db.refresh(profile)
+    await _invalidate_workout_ctx(_get_valkey_client(request), user.user_id)
     return _serialize_profile(profile)
 
 
@@ -480,6 +678,7 @@ async def upsert_profile(
 )
 async def delete_saved_workout(
     workout_id: str,
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ProfileResponse:
@@ -506,6 +705,7 @@ async def delete_saved_workout(
     flag_modified(profile, "saved_workouts")
     await db.commit()
     await db.refresh(profile)
+    await _invalidate_workout_ctx(_get_valkey_client(request), user.user_id)
     return _serialize_profile(profile)
 
 
@@ -536,7 +736,7 @@ async def upload_raw_photo(
         )
 
     object_key = f"users/{user.user_id}/raw/{uuid.uuid4()}.{ext}"
-    storage.upload_bytes(object_key, raw_bytes, content_type=normalized_type)
+    await _run_storage(storage.upload_bytes, object_key, raw_bytes, content_type=normalized_type)
     return DirectPhotoUploadResponse(object_key=object_key)
 
 
@@ -546,7 +746,8 @@ async def create_photo_upload_url(
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     storage: Annotated[ObjectStorageService, Depends(get_storage)],
 ) -> PresignUploadResponse:
-    result = storage.create_presigned_upload(
+    result = await _run_storage(
+        storage.create_presigned_upload,
         user_id=user.user_id,
         category="raw",
         content_type=body.content_type,
@@ -565,6 +766,7 @@ async def create_photo_upload_url(
 )
 async def process_and_analyze_photo(
     body: ProcessPhotoRequest,
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     storage: Annotated[ObjectStorageService, Depends(get_storage)],
@@ -576,19 +778,32 @@ async def process_and_analyze_photo(
     profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
 
     try:
-        raw_bytes = storage.download_bytes(validated_key)
+        raw_bytes = await _run_storage(storage.download_bytes, validated_key)
     except Exception as exc:
-        logger.warning("Failed to download raw photo %s for user %s: %s", validated_key, user.user_id, exc)
+        logger.warning(
+            "Failed to download raw photo %s for user %s: %s",
+            validated_key,
+            user.user_id,
+            exc,
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Uploaded raw photo was not found in storage. Please upload the photo again.",
         ) from exc
 
     try:
-        sanitized_bytes = storage.strip_exif_and_encode_webp(raw_bytes)
-        norm_result = normalizer.normalize_and_measure(sanitized_bytes)
+        norm_result = await _run_storage(
+            _normalize_photo_pipeline,
+            storage,
+            normalizer,
+            raw_bytes,
+        )
     except ValueError as exc:
-        logger.warning("Invalid image payload during photo processing for user %s: %s", user.user_id, exc)
+        logger.warning(
+            "Invalid image payload during photo processing for user %s: %s",
+            user.user_id,
+            exc,
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Uploaded file could not be decoded as a valid image.",
@@ -602,25 +817,49 @@ async def process_and_analyze_photo(
 
     aligned_key = f"users/{user.user_id}/aligned/{uuid.uuid4()}.webp"
     try:
-        storage.upload_bytes(aligned_key, norm_result.aligned_image_bytes, content_type="image/webp")
+        await _run_storage(
+            storage.upload_bytes,
+            aligned_key,
+            norm_result.aligned_image_bytes,
+            content_type="image/webp",
+        )
     except Exception as exc:
-        logger.exception("Failed to upload aligned photo %s for user %s: %s", aligned_key, user.user_id, exc)
+        logger.exception(
+            "Failed to upload aligned photo %s for user %s: %s",
+            aligned_key,
+            user.user_id,
+            exc,
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Failed to store aligned photo in object storage.",
         ) from exc
 
-    latest_stmt = (
-        select(PhysiquePhoto)
-        .where(PhysiquePhoto.user_id == user.user_id)
-        .order_by(PhysiquePhoto.created_at.desc())
-        .limit(1)
-    )
-    previous_photo = (await db.execute(latest_stmt)).scalar_one_or_none()
+    session_factory = getattr(request.app.state, "session_factory", None)
+    if session_factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database session factory is not initialized.",
+        )
+
+    if profile.baseline_photo_id is not None:
+        previous_photo, adherence_summary, queried_base_photo = await asyncio.gather(
+            _fetch_latest_photo_read(session_factory, user.user_id),
+            _fetch_adherence_read(session_factory, user.user_id),
+            _fetch_baseline_photo_read(session_factory, profile.baseline_photo_id),
+        )
+    else:
+        previous_photo, adherence_summary = await asyncio.gather(
+            _fetch_latest_photo_read(session_factory, user.user_id),
+            _fetch_adherence_read(session_factory, user.user_id),
+        )
+        queried_base_photo = None
 
     previous_webp: bytes | None = None
     baseline_webp: bytes | None = None
     days_since_previous: int | None = None
+    prev_key: str | None = None
+    base_key: str | None = None
 
     if previous_photo is not None:
         now_utc = datetime.now(UTC)
@@ -629,19 +868,34 @@ async def process_and_analyze_photo(
             prev_created = prev_created.replace(tzinfo=UTC)
         days_since_previous = max(0, (now_utc - prev_created).days)
         prev_key = previous_photo.aligned_storage_key or previous_photo.raw_storage_key
-        if prev_key:
-            previous_webp = storage.download_bytes(prev_key)
 
     if profile.baseline_photo_id:
-        base_photo = await db.get(PhysiquePhoto, profile.baseline_photo_id)
+        base_photo = (
+            previous_photo
+            if (previous_photo is not None and previous_photo.id == profile.baseline_photo_id)
+            else queried_base_photo
+        )
         if (
             base_photo
             and (previous_photo is None or base_photo.id != previous_photo.id)
             and base_photo.aligned_storage_key
         ):
-            baseline_webp = storage.download_bytes(base_photo.aligned_storage_key)
+            base_key = base_photo.aligned_storage_key
 
-    adherence_summary = await _compute_adherence_summary(db, user.user_id)
+    download_keys: list[tuple[str, str]] = []
+    if prev_key:
+        download_keys.append(("previous", prev_key))
+    if base_key and base_key != prev_key:
+        download_keys.append(("baseline", base_key))
+
+    if download_keys:
+        gathered = await asyncio.gather(*(_run_storage(storage.download_bytes, key) for _, key in download_keys))
+        for (label, _), payload in zip(download_keys, gathered, strict=True):
+            if label == "previous":
+                previous_webp = payload
+            elif label == "baseline":
+                baseline_webp = payload
+
     swr = norm_result.shoulder_to_waist_ratio if norm_result.shoulder_to_waist_ratio is not None else "N/A"
     whr = norm_result.waist_to_hip_ratio if norm_result.waist_to_hip_ratio is not None else "N/A"
     weight_label = f"{body.weight_kg} kg" if body.weight_kg is not None else "unlogged"
@@ -654,6 +908,7 @@ async def process_and_analyze_photo(
         f"Notes: {body.user_notes or 'None'})"
     )
 
+    ai_timeout_s = max(5.0, float(getattr(coach.settings, "ai_timeout_seconds", 24.0)))
     try:
         assessment: PhysiqueAssessment = await asyncio.wait_for(
             coach.evaluate_checkin(
@@ -665,14 +920,14 @@ async def process_and_analyze_photo(
                 adherence_summary=adherence_summary,
                 days_since_previous=days_since_previous,
             ),
-            timeout=35.0,
+            timeout=ai_timeout_s,
         )
         assessment_dict = assessment.model_dump(mode="json")
         assessment_dict["body_composition_summary"] = assessment.current_shape_summary
         assessment_dict["recommended_training_focus"] = assessment.workout_adjustment.priority_muscle_groups
     except (Exception, asyncio.CancelledError):
         logger.warning(
-            "evaluate_checkin timed out, cancelled, or failed; using fallback assessment",
+            "evaluate_checkin failed or timed out; using fallback assessment",
             exc_info=True,
         )
         assessment_dict = coach.build_fallback_assessment(
@@ -704,11 +959,13 @@ async def process_and_analyze_photo(
 
     await db.commit()
     await db.refresh(photo)
+    await _invalidate_workout_ctx(_get_valkey_client(request), user.user_id)
 
+    aligned_preview_url = await _get_presigned_read_url_cached(storage, aligned_key)
     return PhotoAnalysisResponse(
         photo_id=photo.id,
         role=photo.role,
-        aligned_preview_url=storage.create_presigned_read_url(aligned_key),
+        aligned_preview_url=aligned_preview_url,
         pose_detected=norm_result.pose_detected,
         shoulder_to_waist_ratio=photo.shoulder_to_waist_ratio,
         waist_to_hip_ratio=photo.waist_to_hip_ratio,
@@ -729,44 +986,49 @@ async def list_photo_history(
     stmt = select(PhysiquePhoto).where(PhysiquePhoto.user_id == user.user_id).order_by(PhysiquePhoto.created_at.asc())
     rows = (await db.execute(stmt)).scalars().all()
 
-    entries: list[PhotoHistoryEntryResponse] = []
+    row_meta: list[tuple[PhysiquePhoto, int | None, str, dict[str, Any]]] = []
     prev_created_at: datetime | None = None
 
     for row in rows:
         days_delta = max(0, (row.created_at - prev_created_at).days) if prev_created_at is not None else None
         prev_created_at = row.created_at
-
         key_for_preview = row.aligned_storage_key or row.raw_storage_key
-        preview_url = storage.create_presigned_read_url(key_for_preview)
         assessment_payload = coach.normalize_assessment_payload(
             row.ai_analysis,
             role_label=row.role.value,
             days_delta=days_delta,
         )
-
-        entries.append(
-            PhotoHistoryEntryResponse(
-                id=row.id,
-                user_id=row.user_id,
-                pose_label=row.role.value,
-                notes=row.user_notes,
-                preview_url=preview_url,
-                days_since_previous=days_delta,
-                created_at=row.created_at,
-                assessment=assessment_payload,
-            )
-        )
+        row_meta.append((row, days_delta, key_for_preview, assessment_payload))
 
     if order == "desc":
-        entries.reverse()
+        row_meta.reverse()
 
-    sliced = entries[:clamped_limit]
-    return PhotoHistoryResponse(total=len(entries), checkins=sliced)
+    sliced_meta = row_meta[:clamped_limit]
+    preview_urls = await asyncio.gather(
+        *(_get_presigned_read_url_cached(storage, key_for_preview) for _, _, key_for_preview, _ in sliced_meta)
+    )
+
+    entries: list[PhotoHistoryEntryResponse] = [
+        PhotoHistoryEntryResponse(
+            id=row.id,
+            user_id=row.user_id,
+            pose_label=row.role.value,
+            notes=row.user_notes,
+            preview_url=preview_url,
+            days_since_previous=days_delta,
+            created_at=row.created_at,
+            assessment=assessment_payload,
+        )
+        for (row, days_delta, _, assessment_payload), preview_url in zip(sliced_meta, preview_urls, strict=True)
+    ]
+
+    return PhotoHistoryResponse(total=len(entries), checkins=entries)
 
 
 @router.delete("/photos/{photo_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_photo(
     photo_id: uuid.UUID,
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     storage: Annotated[ObjectStorageService, Depends(get_storage)],
@@ -787,10 +1049,12 @@ async def delete_photo(
 
     for key in (photo.aligned_storage_key, photo.raw_storage_key):
         if key:
-            storage.delete_object_best_effort(key)
+            _invalidate_presigned_read_url(storage, key)
+            await _run_storage(storage.delete_object_best_effort, key)
 
     await db.delete(photo)
     await db.commit()
+    await _invalidate_workout_ctx(_get_valkey_client(request), user.user_id)
 
 
 @router.post(
@@ -799,6 +1063,7 @@ async def delete_photo(
     dependencies=[Depends(enforce_ai_rate_limit)],
 )
 async def generate_todays_workout(
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     coach: Annotated[AICoachService, Depends(get_ai_coach)],
@@ -811,6 +1076,7 @@ async def generate_todays_workout(
             new_session=new_session,
             session_request=None,
         ),
+        request=request,
         user=user,
         db=db,
         coach=coach,
@@ -824,6 +1090,7 @@ async def generate_todays_workout(
 )
 async def generate_workout_plan(
     body: GenerateWorkoutRequest,
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     coach: Annotated[AICoachService, Depends(get_ai_coach)],
@@ -834,61 +1101,110 @@ async def generate_workout_plan(
     if existing_plans and not body.regenerate and not body.new_session and not body.session_request:
         return _serialize_workout_plan(existing_plans[-1])
 
-    profile = await _get_or_create_profile(db, user.user_id, flush_only=True)
+    valkey_client = _get_valkey_client(request)
+    cache_key = _workout_ctx_cache_key(user.user_id, today)
+    lock_key = _workout_ctx_lock_key(cache_key)
+    lock_token = str(uuid.uuid4())
+    lock_acquired = False
 
-    latest_photo_stmt = (
-        select(PhysiquePhoto)
-        .where(
-            PhysiquePhoto.user_id == user.user_id,
-            PhysiquePhoto.ai_analysis.is_not(None),
-        )
-        .order_by(PhysiquePhoto.created_at.desc())
-        .limit(1)
-    )
-    latest_photo = (await db.execute(latest_photo_stmt)).scalar_one_or_none()
-    adherence_summary = await _compute_adherence_summary(db, user.user_id)
+    cached_ctx = await _read_cached_workout_ctx(valkey_client, cache_key)
+    if cached_ctx is None and valkey_client is not None:
+        lock_acquired = await _acquire_ctx_lock(valkey_client, lock_key, lock_token)
+        if not lock_acquired:
+            await asyncio.sleep(0.05)
+            cached_ctx = await _read_cached_workout_ctx(valkey_client, cache_key)
 
-    latest_assessment = (
-        coach.normalize_assessment_payload(
-            latest_photo.ai_analysis,
-            role_label=latest_photo.role.value,
-            days_delta=None,
-        )
-        if latest_photo is not None
-        else None
-    )
+    try:
+        if cached_ctx is not None:
+            goal_summary = str(cached_ctx["goal_summary"])
+            preferred_style = str(cached_ctx["preferred_style"])
+            days_per_week = int(cached_ctx["days_per_week"])
+            available_equipment = list(cached_ctx.get("available_equipment") or [])
+            injuries_or_constraints = cached_ctx.get("injuries_or_constraints")
+            saved_workouts = list(cached_ctx.get("saved_workouts") or [])
+            adherence_summary = str(cached_ctx["adherence_summary"])
+            latest_assessment = cached_ctx.get("latest_assessment")
+        else:
+            session_factory = getattr(request.app.state, "session_factory", None)
+            if session_factory is None:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Database session factory is not initialized.",
+                )
+
+            profile, latest_photo, adherence_summary = await asyncio.gather(
+                _get_or_create_profile(db, user.user_id, flush_only=True),
+                _fetch_latest_analyzed_photo_read(session_factory, user.user_id),
+                _fetch_adherence_read(session_factory, user.user_id),
+            )
+
+            latest_assessment = (
+                coach.normalize_assessment_payload(
+                    latest_photo.ai_analysis,
+                    role_label=latest_photo.role.value,
+                    days_delta=None,
+                )
+                if latest_photo is not None
+                else None
+            )
+
+            goal_summary = profile.goal_summary
+            preferred_style = profile.preferred_style
+            days_per_week = profile.days_per_week
+            available_equipment = list(profile.available_equipment or [])
+            injuries_or_constraints = profile.injuries_or_constraints
+            saved_workouts = list(profile.saved_workouts or [])
+
+            await _write_cached_workout_ctx(
+                valkey_client,
+                cache_key,
+                {
+                    "goal_summary": goal_summary,
+                    "preferred_style": preferred_style,
+                    "days_per_week": days_per_week,
+                    "available_equipment": available_equipment,
+                    "injuries_or_constraints": injuries_or_constraints,
+                    "saved_workouts": saved_workouts,
+                    "adherence_summary": adherence_summary,
+                    "latest_assessment": latest_assessment,
+                },
+            )
+    finally:
+        if lock_acquired:
+            await _release_ctx_lock(valkey_client, lock_key, lock_token)
 
     coaching_context = coach.build_workout_coaching_context(
         plan_date=today,
-        goal_summary=profile.goal_summary,
-        preferred_style=profile.preferred_style,
-        days_per_week=profile.days_per_week,
-        available_equipment=profile.available_equipment,
-        injuries_or_constraints=profile.injuries_or_constraints,
+        goal_summary=goal_summary,
+        preferred_style=preferred_style,
+        days_per_week=days_per_week,
+        available_equipment=available_equipment,
+        injuries_or_constraints=injuries_or_constraints,
         adherence_summary=adherence_summary,
         latest_assessment=latest_assessment,
         session_request=body.session_request,
         regenerate=body.regenerate,
-        saved_workouts=profile.saved_workouts,
+        saved_workouts=saved_workouts,
     )
 
+    ai_timeout_s = max(5.0, float(getattr(coach.settings, "ai_timeout_seconds", 24.0)))
     try:
         plan_output: WorkoutPlanOutput = await asyncio.wait_for(
             coach.generate_daily_workout(coaching_context=coaching_context),
-            timeout=25.0,
+            timeout=ai_timeout_s,
         )
     except (Exception, asyncio.CancelledError):
         logger.warning(
-            "generate_daily_workout timed out, cancelled, or failed; using fallback workout",
+            "generate_daily_workout failed or timed out; using fallback workout",
             exc_info=True,
         )
         plan_output = coach.build_fallback_workout(
             plan_date=today,
-            goal_summary=profile.goal_summary,
-            preferred_style=profile.preferred_style,
-            available_equipment=profile.available_equipment,
+            goal_summary=goal_summary,
+            preferred_style=preferred_style,
+            available_equipment=available_equipment,
             session_request=body.session_request,
-            saved_workouts=profile.saved_workouts,
+            saved_workouts=saved_workouts,
         )
 
     serialized_tasks = [{**task.model_dump(), "completed": False} for task in plan_output.tasks]
@@ -918,6 +1234,7 @@ async def generate_workout_plan(
         await db.commit()
         await db.refresh(plan)
 
+    await _invalidate_workout_ctx(valkey_client, user.user_id, today)
     return _serialize_workout_plan(plan)
 
 
@@ -929,6 +1246,7 @@ async def toggle_workout_task(
     plan_id: uuid.UUID,
     task_index: int,
     body: TaskCompletionRequest,
+    request: Request,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DailyWorkoutResponse:
@@ -953,5 +1271,6 @@ async def toggle_workout_task(
 
     await db.commit()
     await db.refresh(plan)
+    await _invalidate_workout_ctx(_get_valkey_client(request), user.user_id, plan.plan_date)
 
     return _serialize_workout_plan(plan)

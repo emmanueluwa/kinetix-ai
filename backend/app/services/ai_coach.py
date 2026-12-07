@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from datetime import date
@@ -17,6 +16,12 @@ from app.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
+_ASSESSMENT_MAX_TOKENS = 520
+_CRITIQUE_MAX_TOKENS = 320
+_WORKOUT_MAX_TOKENS = 720
+_MAX_SAVED_WORKOUTS_IN_CONTEXT = 6
+_MAX_SAVED_WORKOUT_DESC_CHARS = 90
+
 
 class CoachingVerdict(StrEnum):
     STAY_THE_COURSE = "stay_the_course"
@@ -27,84 +32,55 @@ class CoachingVerdict(StrEnum):
 
 
 class WorkoutAdjustment(BaseModel):
-    priority_muscle_groups: list[str] = Field(
-        min_length=1,
-        max_length=3,
-        description="Top 1-3 visual lagging areas or movement patterns to prioritize next.",
-    )
-    volume_and_density_directive: str = Field(
-        description="Concrete programming rule (e.g., 'Add 2 density sets of horizontal pulls; keep rest under 45s')."
-    )
-    next_session_focus_prompt: str = Field(
-        description="Ready-to-use prompt string that can be injected directly into POST /workouts/generate."
-    )
+    priority_muscle_groups: list[str] = Field(min_length=1, max_length=3)
+    volume_and_density_directive: str
+    next_session_focus_prompt: str
 
 
 class DietAdjustment(BaseModel):
-    caloric_stance: str = Field(
-        description=(
-            "Directional energy balance based on shape vs. goal "
-            "(e.g., 'Moderate deficit (-300 to -400 kcal)', 'Maintenance / Recomp', 'Lean surplus (+250 kcal)')."
-        )
-    )
-    protein_and_macro_priority: str = Field(
-        description="Specific macro/hydration focus tied to current physique and training load."
-    )
-    immediate_weekly_habit: str = Field(
-        description="One single, high-compliance dietary action for the next 7 days (no vague advice)."
-    )
+    caloric_stance: str
+    protein_and_macro_priority: str
+    immediate_weekly_habit: str
 
 
 class PhysiqueAssessment(BaseModel):
-    current_shape_summary: str = Field(
-        description=(
-            "Objective assessment of current body composition, muscle distribution, "
-            "and posture relative to the stated goal."
-        )
-    )
-    delta_since_last_checkin: str = Field(
-        description=(
-            "Specific visual changes since previous check-in and baseline (or 'Baseline check-in' if first photo)."
-        )
-    )
-    gap_to_goal: str = Field(
-        description=(
-            "What specifically separates current shape from the target goal "
-            "(e.g., shoulder-to-waist taper, conditioning, midsection leanness)."
-        )
-    )
+    current_shape_summary: str
+    delta_since_last_checkin: str
+    gap_to_goal: str
     verdict: CoachingVerdict
     workout_adjustment: WorkoutAdjustment
     diet_adjustment: DietAdjustment
 
 
 class PhysiqueCritique(BaseModel):
-    summary: str = Field(description="Concise assessment of current physique and alignment")
-    proportion_observations: list[str] = Field(
-        default_factory=list,
-        description="Observations on proportions, symmetry, and posture",
-    )
-    recommended_training_focus: list[str] = Field(
-        default_factory=list,
-        description="Priority training areas for upcoming sessions",
-    )
+    summary: str
+    proportion_observations: list[str] = Field(default_factory=list, max_length=5)
+    recommended_training_focus: list[str] = Field(default_factory=list, max_length=4)
 
 
 class WorkoutTaskOutput(BaseModel):
-    exercise_name: str = Field(description="Compound or calisthenics movement name")
-    target_muscle: str = Field(description="Primary target muscle group")
-    equipment_used: str = Field(description="Bodyweight or specific equipment used")
+    exercise_name: str
+    target_muscle: str
+    equipment_used: str
     sets: int = Field(ge=1, le=10)
-    rep_range: str = Field(description="Reps, ladder scheme, or timed work interval")
+    rep_range: str
     rest_seconds: int = Field(ge=15, le=240)
-    execution_cue: str = Field(description="Actionable form or pacing cue")
+    execution_cue: str
     completed: bool = Field(default=False)
 
 
 class WorkoutPlanOutput(BaseModel):
-    focus_area: str = Field(description="Primary focus of today's session")
-    rationale: str = Field(description="Why this workout matches goals, style, and check-ins")
+    focus_area: str
+    rationale: str
     tasks: list[WorkoutTaskOutput] = Field(min_length=3, max_length=7)
+
+
+def _same_bytes(a: bytes | None, b: bytes | None) -> bool:
+    if a is None or b is None:
+        return False
+    if a is b:
+        return True
+    return len(a) == len(b) and a == b
 
 
 def _resolve_xai_api_key(settings: Settings) -> str:
@@ -127,55 +103,50 @@ def _build_xai_model(settings: Settings) -> XaiModel:
     return XaiModel(settings.xai_model, provider=provider)
 
 
+def _model_settings_with_cap(timeout_s: float, max_tokens: int) -> ModelSettings:
+    try:
+        return ModelSettings(request_timeout=timeout_s, max_tokens=max_tokens)
+    except TypeError:
+        return ModelSettings(request_timeout=timeout_s)
+
+
 class AICoachService:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         self._model = _build_xai_model(self.settings)
-        self._model_settings = ModelSettings(request_timeout=self.settings.ai_timeout_seconds)
+        timeout_s = max(5.0, float(self.settings.ai_timeout_seconds))
+        self._model_settings = _model_settings_with_cap(timeout_s, _WORKOUT_MAX_TOKENS)
 
         self._assessment_agent = Agent(
             self._model,
             output_type=PhysiqueAssessment,
-            model_settings=self._model_settings,
+            model_settings=_model_settings_with_cap(timeout_s, _ASSESSMENT_MAX_TOKENS),
             system_prompt=(
-                "You are an elite strength, calisthenics, and physique coach replacing a personal trainer. "
-                "Evaluate the athlete's current physique shape against their stated goal, using previous and "
-                "baseline photos plus recent workout adherence data to measure real progress.\n\n"
-                "Rules:\n"
-                "1. Be direct, objective, and practical—never generic.\n"
-                "2. Ground every workout adjustment in visible proportions, posture, and stated goals.\n"
-                "3. Ground every diet adjustment in current body composition vs. goal AND recent training adherence "
-                "(do not prescribe aggressive deficits if training adherence is low).\n"
-                "4. Write `next_session_focus_prompt` as a crisp, actionable instruction ready for a workout generator."
+                "Direct physique and strength coach. Output concise, factual JSON.\n"
+                "- Tie workout_adjustment to visible proportions, posture, and goals.\n"
+                "- Tie diet_adjustment to physique vs. goal and adherence (no aggressive deficits on low adherence).\n"
+                "- Make next_session_focus_prompt a direct workout directive."
             ),
         )
 
         self._physique_agent = Agent(
             self._model,
             output_type=PhysiqueCritique,
-            model_settings=self._model_settings,
+            model_settings=_model_settings_with_cap(timeout_s, _CRITIQUE_MAX_TOKENS),
             system_prompt=(
-                "You are an objective physique and biomechanics coach. "
-                "Analyze the athlete's normalized check-in image alongside any baseline/goal "
-                "images and ratio metrics. Give clear, practical observations and priority "
-                "training areas without fluff."
+                "Direct physique and biomechanics coach. Analyze check-in/reference images and metrics. "
+                "Output concise observations and priority training focus areas."
             ),
         )
 
         self._workout_agent = Agent(
             self._model,
             output_type=WorkoutPlanOutput,
-            model_settings=self._model_settings,
+            model_settings=_model_settings_with_cap(timeout_s, _WORKOUT_MAX_TOKENS),
             system_prompt=(
-                "You are an elite strength, conditioning, and physique coach. "
-                "Generate a bespoke, high-efficiency daily workout tailored strictly to the "
-                "athlete's training style, movement preferences, saved workout definitions, "
-                "goal summary, available equipment, injury constraints, physique priorities, "
-                "and optional session focus request. "
-                "Adapt exercise selection, set/rep or distance/interval schemes, and rest periods "
-                "to match the athlete's requested style, equipment, and session focus—never force "
-                "a modality they did not request or do not have available. "
-                "Respect all injury limits and always set completed=false on new tasks."
+                "Elite strength and physique coach. Output a concise daily workout matching style, goal, "
+                "equipment, injury limits, saved workouts, physique priorities, and focus request. "
+                "Use only available equipment, honor injury constraints, keep cues short, set completed=false."
             ),
         )
 
@@ -366,41 +337,43 @@ class AICoachService:
         regenerate: bool,
         saved_workouts: list[dict[str, Any]] | None = None,
     ) -> str:
-        assessment_context = "No prior physique assessment logged."
-        if latest_assessment is not None:
-            wa = latest_assessment["workout_adjustment"]
-            da = latest_assessment["diet_adjustment"]
-            assessment_context = (
-                f"Verdict: {latest_assessment['verdict']}\n"
-                f"Current Shape: {latest_assessment['current_shape_summary']}\n"
-                f"Progress Delta: {latest_assessment['delta_since_last_checkin']}\n"
-                f"Gap to Goal: {latest_assessment['gap_to_goal']}\n"
-                f"Priority Muscle Groups: {', '.join(wa['priority_muscle_groups'])}\n"
-                f"Volume & Density Directive: {wa['volume_and_density_directive']}\n"
-                f"Recommended Focus Prompt: {wa['next_session_focus_prompt']}\n"
-                f"Diet Stance: {da['caloric_stance']} | {da['protein_and_macro_priority']}"
-            )
+        lines: list[str] = [
+            f"Date: {plan_date.isoformat()}",
+            f"Goal: {goal_summary}",
+            f"Style: {preferred_style} ({days_per_week}d/wk)",
+            f"Equipment: {', '.join(available_equipment) or 'Bodyweight only'}",
+            f"Adherence: {adherence_summary}",
+        ]
+        if injuries_or_constraints:
+            lines.append(f"Injuries: {injuries_or_constraints}")
 
         saved_lines: list[str] = []
-        for item in saved_workouts or []:
+        for item in (saved_workouts or [])[:_MAX_SAVED_WORKOUTS_IN_CONTEXT]:
             if isinstance(item, dict) and item.get("name"):
                 name = str(item["name"]).strip()
-                desc = str(item.get("description") or "").strip()
+                desc = str(item.get("description") or "").strip()[:_MAX_SAVED_WORKOUT_DESC_CHARS]
                 saved_lines.append(f"- {name}: {desc}" if desc else f"- {name}")
-        saved_workouts_block = "\n".join(saved_lines) if saved_lines else "None"
+        if saved_lines:
+            lines.append("Saved Workouts:\n" + "\n".join(saved_lines))
 
-        return (
-            f"Target Date: {plan_date.isoformat()}\n"
-            f"Goal & Preferences: {goal_summary}\n"
-            f"Training Style: {preferred_style} ({days_per_week} days/week)\n"
-            f"Available Equipment: {', '.join(available_equipment) or 'Bodyweight only'}\n"
-            f"Injuries / Constraints: {injuries_or_constraints or 'None'}\n"
-            f"Saved Workouts Library:\n{saved_workouts_block}\n"
-            f"Recent Adherence: {adherence_summary}\n"
-            f"Latest Physique Assessment:\n{assessment_context}\n"
-            f"Session Focus Request: {session_request or 'None—apply latest assessment directives and style'}\n"
-            f"Regenerate Variation: {'Yes—provide a fresh variation' if regenerate else 'No'}"
-        )
+        if latest_assessment is not None:
+            wa = latest_assessment["workout_adjustment"]
+            lines.append(
+                "Latest Assessment:\n"
+                f"Verdict: {latest_assessment['verdict']} | "
+                f"Focus: {', '.join(wa['priority_muscle_groups'])}\n"
+                f"Shape: {latest_assessment['current_shape_summary']}\n"
+                f"Gap: {latest_assessment['gap_to_goal']}\n"
+                f"Directive: {wa['volume_and_density_directive']}\n"
+                f"Focus Prompt: {wa['next_session_focus_prompt']}"
+            )
+
+        if session_request:
+            lines.append(f"Session Request: {session_request}")
+        if regenerate:
+            lines.append("Regenerate: Yes")
+
+        return "\n".join(lines)
 
     async def evaluate_checkin(
         self,
@@ -413,47 +386,42 @@ class AICoachService:
         adherence_summary: str,
         days_since_previous: int | None = None,
     ) -> PhysiqueAssessment:
-        days_label = str(days_since_previous) if days_since_previous is not None else "First check-in (Baseline)"
+        days_label = str(days_since_previous) if days_since_previous is not None else "Baseline"
         context_block = (
-            f"ATHLETE GOAL: {goal_summary}\n"
-            f"TRAINING STYLE: {preferred_style}\n"
-            f"RECENT EXECUTION ADHERENCE: {adherence_summary}\n"
-            f"DAYS SINCE LAST CHECK-IN: {days_label}\n\n"
-            "Analyze the attached photos and output the structured PhysiqueAssessment."
+            f"Goal: {goal_summary}\n"
+            f"Style: {preferred_style}\n"
+            f"Adherence: {adherence_summary}\n"
+            f"Days Since Last Check-in: {days_label}"
         )
 
         content: list[str | BinaryContent] = [
             context_block,
-            "CURRENT CHECK-IN PHOTO:",
+            "Current photo:",
             BinaryContent(data=current_webp, media_type="image/webp"),
         ]
 
-        if previous_webp:
+        if previous_webp and not _same_bytes(previous_webp, current_webp):
             content.extend(
                 [
-                    "PREVIOUS CHECK-IN PHOTO (for short-term delta):",
+                    "Previous photo:",
                     BinaryContent(data=previous_webp, media_type="image/webp"),
                 ]
             )
 
-        if baseline_webp:
+        if (
+            baseline_webp
+            and not _same_bytes(baseline_webp, current_webp)
+            and not _same_bytes(baseline_webp, previous_webp)
+        ):
             content.extend(
                 [
-                    "BASELINE PHOTO (Day 1 reference):",
+                    "Baseline photo:",
                     BinaryContent(data=baseline_webp, media_type="image/webp"),
                 ]
             )
 
-        timeout_s = max(5.0, float(self.settings.ai_timeout_seconds))
-        try:
-            result = await asyncio.wait_for(
-                self._assessment_agent.run(content),
-                timeout=timeout_s,
-            )
-            return result.output
-        except (Exception, asyncio.CancelledError):
-            logger.warning("evaluate_checkin failed or cancelled after %.1fs", timeout_s, exc_info=True)
-            raise
+        result = await self._assessment_agent.run(content)
+        return result.output
 
     async def analyze_physique(
         self,
@@ -465,49 +433,33 @@ class AICoachService:
     ) -> PhysiqueCritique:
         content: list[str | BinaryContent] = [
             metrics_context,
-            "Current check-in image (aligned WebP):",
+            "Current photo:",
             BinaryContent(data=current_webp, media_type="image/webp"),
         ]
 
-        if baseline_webp:
+        if baseline_webp and not _same_bytes(baseline_webp, current_webp):
             content.extend(
                 [
-                    "Baseline reference image (WebP):",
+                    "Baseline photo:",
                     BinaryContent(data=baseline_webp, media_type="image/webp"),
                 ]
             )
 
-        if goal_webp:
+        if goal_webp and not _same_bytes(goal_webp, current_webp) and not _same_bytes(goal_webp, baseline_webp):
             content.extend(
                 [
-                    "Goal reference image (WebP):",
+                    "Goal photo:",
                     BinaryContent(data=goal_webp, media_type="image/webp"),
                 ]
             )
 
-        timeout_s = max(5.0, float(self.settings.ai_timeout_seconds))
-        try:
-            result = await asyncio.wait_for(
-                self._physique_agent.run(content),
-                timeout=timeout_s,
-            )
-            return result.output
-        except (Exception, asyncio.CancelledError):
-            logger.warning("analyze_physique failed or cancelled after %.1fs", timeout_s, exc_info=True)
-            raise
+        result = await self._physique_agent.run(content)
+        return result.output
 
     async def generate_daily_workout(
         self,
         *,
         coaching_context: str,
     ) -> WorkoutPlanOutput:
-        timeout_s = max(5.0, float(self.settings.ai_timeout_seconds))
-        try:
-            result = await asyncio.wait_for(
-                self._workout_agent.run(coaching_context),
-                timeout=timeout_s,
-            )
-            return result.output
-        except (Exception, asyncio.CancelledError):
-            logger.warning("generate_daily_workout failed or cancelled after %.1fs", timeout_s, exc_info=True)
-            raise
+        result = await self._workout_agent.run(coaching_context)
+        return result.output

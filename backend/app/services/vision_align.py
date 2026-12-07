@@ -13,6 +13,11 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 from PIL import Image, ImageOps
 
+_MAX_LONG_EDGE_PX = 1024
+_WEBP_QUALITY = 80
+_MIN_TILT_CORRECTION_DEG = 0.25
+_MAX_TILT_CORRECTION_DEG = 25.0
+
 
 @dataclass
 class AlignmentResult:
@@ -64,24 +69,37 @@ class PhysiqueVisionNormalizer:
         self.close()
 
     @staticmethod
-    def _decode_oriented_bgr(image_bytes: bytes) -> np.ndarray:
+    def _cap_long_edge(pil_img: Image.Image, max_edge: int = _MAX_LONG_EDGE_PX) -> Image.Image:
+        width, height = pil_img.size
+        longest = max(width, height)
+        if longest <= max_edge:
+            return pil_img
+        scale = max_edge / float(longest)
+        new_w = max(1, int(round(width * scale)))
+        new_h = max(1, int(round(height * scale)))
+        return pil_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    @classmethod
+    def _decode_oriented_rgb_bgr(cls, image_bytes: bytes) -> tuple[np.ndarray, np.ndarray]:
         try:
             with Image.open(io.BytesIO(image_bytes)) as pil_img:
                 transposed = ImageOps.exif_transpose(pil_img).convert("RGB")
-                rgb = np.array(transposed)
-                return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                capped = cls._cap_long_edge(transposed)
+                rgb = np.ascontiguousarray(np.array(capped))
+                bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                return rgb, bgr
         except Exception as exc:
             raise ValueError("Unable to decode image bytes for pose normalization.") from exc
 
     def normalize_and_measure(self, image_bytes: bytes) -> AlignmentResult:
-        if self._landmarker is None:
+        landmarker = self._landmarker
+        if landmarker is None:
             raise RuntimeError("PhysiqueVisionNormalizer has already been closed.")
 
-        bgr = self._decode_oriented_bgr(image_bytes)
+        rgb, bgr = self._decode_oriented_rgb_bgr(image_bytes)
         h, w, _ = bgr.shape
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-        detection = self._landmarker.detect(mp_image)
+        detection = landmarker.detect(mp_image)
 
         if not detection.pose_landmarks or len(detection.pose_landmarks) == 0:
             return AlignmentResult(
@@ -113,8 +131,8 @@ class PhysiqueVisionNormalizer:
         center_x = ((l_sh.x + r_sh.x + l_hip.x + r_hip.x) / 4.0) * w
         center_y = ((l_sh.y + r_sh.y + l_hip.y + r_hip.y) / 4.0) * h
 
-        # Only apply small roll correction; avoid aggressive rotation on noisy partial detections
-        if abs(tilt_deg) <= 25.0:
+        # Skip warp for near-level frames; avoid aggressive rotation on noisy partial detections
+        if _MIN_TILT_CORRECTION_DEG <= abs(tilt_deg) <= _MAX_TILT_CORRECTION_DEG:
             rot_matrix = cv2.getRotationMatrix2D((center_x, center_y), tilt_deg, 1.0)
             aligned = cv2.warpAffine(
                 bgr,
@@ -180,6 +198,10 @@ class PhysiqueVisionNormalizer:
             landmarks_summary=landmarks_summary,
         )
 
+    def normalize_and_measure_from_raw(self, raw_bytes: bytes) -> AlignmentResult:
+        """Single-pass decode, EXIF transpose, cap, and pose alignment without double WebP encoding."""
+        return self.normalize_and_measure(raw_bytes)
+
     @staticmethod
     def _estimate_horizontal_span_px(
         bgr_image: np.ndarray,
@@ -191,17 +213,19 @@ class PhysiqueVisionNormalizer:
         if y_px < 0 or y_px >= h:
             return None
 
-        gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
-        row = gray[y_px, :].astype(np.float32)
-        grad = np.abs(np.gradient(row))
-
         left_bound = max(0, center_x_px - max_half_width_px)
         right_bound = min(w, center_x_px + max_half_width_px + 1)
-        if right_bound - left_bound < 10:
+        if right_bound - left_bound < 10 or center_x_px <= left_bound or center_x_px >= right_bound:
             return None
 
-        left_slice = grad[left_bound:center_x_px]
-        right_slice = grad[center_x_px:right_bound]
+        # Compute luma only on the horizontal span needed instead of converting the full image.
+        span_bgr = bgr_image[y_px, left_bound:right_bound].astype(np.float32)
+        luma = 0.114 * span_bgr[:, 0] + 0.587 * span_bgr[:, 1] + 0.299 * span_bgr[:, 2]
+        grad = np.abs(np.gradient(luma))
+
+        split_idx = center_x_px - left_bound
+        left_slice = grad[:split_idx]
+        right_slice = grad[split_idx:]
         if left_slice.size == 0 or right_slice.size == 0:
             return None
 
@@ -211,7 +235,7 @@ class PhysiqueVisionNormalizer:
         return span if span > 5.0 else None
 
     @staticmethod
-    def _encode_webp(bgr_image: np.ndarray, quality: int = 88) -> bytes:
+    def _encode_webp(bgr_image: np.ndarray, quality: int = _WEBP_QUALITY) -> bytes:
         ok, buf = cv2.imencode(".webp", bgr_image, [int(cv2.IMWRITE_WEBP_QUALITY), quality])
         if not ok:
             raise RuntimeError("Failed to encode normalized image to WebP.")

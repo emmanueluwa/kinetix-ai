@@ -18,6 +18,9 @@ from app.core.security import (
 )
 from app.core.telemetry import configure_telemetry
 from app.db.models import Base, create_engine_and_sessionmaker
+from app.services.ai_coach import AICoachService
+from app.services.storage import ObjectStorageService
+from app.services.vision_align import PhysiqueVisionNormalizer
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +63,18 @@ def _cookie_params(request: Request, app_settings: Settings) -> dict[str, object
     }
 
 
+async def _close_service(service: Any | None) -> None:
+    if service is None:
+        return
+    for attr_name in ("aclose", "close"):
+        close_fn = getattr(service, attr_name, None)
+        if callable(close_fn):
+            result = close_fn()
+            if hasattr(result, "__await__"):
+                await result
+            return
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     get_signing_key(settings)
@@ -69,6 +84,24 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.db_engine = engine
         app.state.session_factory = session_factory
+
+        try:
+            app.state.ai_coach = AICoachService(settings)
+        except Exception as exc:
+            app.state.ai_coach = None
+            logger.warning("AICoachService initialization failed at startup: %s", exc)
+
+        try:
+            app.state.storage = ObjectStorageService(settings)
+        except Exception as exc:
+            app.state.storage = None
+            logger.warning("ObjectStorageService initialization failed at startup: %s", exc)
+
+        try:
+            app.state.normalizer = PhysiqueVisionNormalizer()
+        except Exception as exc:
+            app.state.normalizer = None
+            logger.warning("PhysiqueVisionNormalizer initialization failed at startup: %s", exc)
 
         valkey_client: valkey.Valkey | None = None
         try:
@@ -100,6 +133,9 @@ def create_app() -> FastAPI:
 
         yield
 
+        await _close_service(getattr(app.state, "normalizer", None))
+        await _close_service(getattr(app.state, "ai_coach", None))
+        await _close_service(getattr(app.state, "storage", None))
         active_client: valkey.Valkey | None = getattr(app.state, "valkey", None) or getattr(app.state, "redis", None)
         if active_client is not None:
             await active_client.aclose()

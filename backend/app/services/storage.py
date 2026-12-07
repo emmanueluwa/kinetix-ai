@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import io
 import uuid
 from dataclasses import dataclass
@@ -7,6 +9,9 @@ from botocore.config import Config as BotoConfig
 from PIL import Image, ImageOps
 
 from app.core.config import Settings
+
+_DEFAULT_WEBP_QUALITY = 84
+_DEFAULT_WEBP_METHOD = 4
 
 
 @dataclass(frozen=True)
@@ -28,8 +33,21 @@ class ObjectStorageService:
             aws_access_key_id=settings.s3_access_key_id.get_secret_value(),
             aws_secret_access_key=settings.s3_secret_access_key.get_secret_value(),
             region_name=settings.s3_region,
-            config=BotoConfig(signature_version="s3v4", retries={"max_attempts": 3}),
+            config=BotoConfig(
+                signature_version="s3v4",
+                max_pool_connections=32,
+                connect_timeout=5,
+                read_timeout=15,
+                retries={"max_attempts": 2, "mode": "standard"},
+            ),
         )
+
+    def close(self) -> None:
+        client = getattr(self, "client", None)
+        if client is not None:
+            close_fn = getattr(client, "close", None)
+            if callable(close_fn):
+                close_fn()
 
     def create_presigned_upload(
         self,
@@ -68,8 +86,12 @@ class ObjectStorageService:
 
     def download_bytes(self, object_key: str) -> bytes:
         response = self.client.get_object(Bucket=self.bucket, Key=object_key)
-        body: bytes = response["Body"].read()
-        return body
+        body = response["Body"]
+        try:
+            data: bytes = body.read()
+            return data
+        finally:
+            body.close()
 
     def upload_bytes(
         self,
@@ -95,15 +117,17 @@ class ObjectStorageService:
 
     @staticmethod
     def strip_exif_and_encode_webp(raw_bytes: bytes, max_dimension: int = 1280) -> bytes:
-        """Remove GPS/device EXIF metadata, fix orientation, resize, and encode to WebP."""
+        """Remove EXIF metadata, apply orientation, cap resolution, and encode to WebP."""
         with Image.open(io.BytesIO(raw_bytes)) as img:
-            # Apply EXIF orientation rotation before stripping metadata
             oriented = ImageOps.exif_transpose(img).convert("RGB")
             oriented.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
 
-            clean_img = Image.new("RGB", oriented.size)
-            clean_img.putdata(list(oriented.getdata()))
-
+            # Re-encoding a fresh RGB image without passing EXIF/ICC info strips metadata cleanly.
             buffer = io.BytesIO()
-            clean_img.save(buffer, format="WEBP", quality=88, method=4)
+            oriented.save(
+                buffer,
+                format="WEBP",
+                quality=_DEFAULT_WEBP_QUALITY,
+                method=_DEFAULT_WEBP_METHOD,
+            )
             return buffer.getvalue()
