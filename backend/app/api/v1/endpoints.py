@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field
@@ -99,7 +99,7 @@ def _get_presign_cache(storage: ObjectStorageService) -> dict[str, tuple[float, 
     cache: dict[str, tuple[float, str]] | None = getattr(storage, "_presign_read_cache", None)
     if cache is None:
         cache = {}
-        storage._presign_read_cache = cache
+        cast(Any, storage)._presign_read_cache = cache
     return cache
 
 
@@ -110,7 +110,7 @@ async def _get_presigned_read_url_cached(storage: ObjectStorageService, object_k
     if cached is not None and cached[0] > now:
         return cached[1]
 
-    url = await _run_storage(storage.create_presigned_read_url, object_key)
+    url = cast(str, await _run_storage(storage.create_presigned_read_url, object_key))
     if len(cache) >= _PRESIGN_READ_CACHE_MAX_ENTRIES:
         expired_keys = [k for k, (exp, _) in cache.items() if exp <= now]
         for k in expired_keys:
@@ -576,7 +576,8 @@ async def _fetch_latest_photo_read(session_factory: Any, user_id: uuid.UUID) -> 
             .order_by(PhysiquePhoto.created_at.desc())
             .limit(1)
         )
-        return (await read_db.execute(stmt)).scalar_one_or_none()
+        result = (await read_db.execute(stmt)).scalar_one_or_none()
+        return cast(PhysiquePhoto | None, result)
 
 
 async def _fetch_latest_analyzed_photo_read(session_factory: Any, user_id: uuid.UUID) -> PhysiquePhoto | None:
@@ -590,12 +591,14 @@ async def _fetch_latest_analyzed_photo_read(session_factory: Any, user_id: uuid.
             .order_by(PhysiquePhoto.created_at.desc())
             .limit(1)
         )
-        return (await read_db.execute(stmt)).scalar_one_or_none()
+        result = (await read_db.execute(stmt)).scalar_one_or_none()
+        return cast(PhysiquePhoto | None, result)
 
 
 async def _fetch_baseline_photo_read(session_factory: Any, photo_id: uuid.UUID) -> PhysiquePhoto | None:
     async with session_factory() as read_db:
-        return await read_db.get(PhysiquePhoto, photo_id)
+        result = await read_db.get(PhysiquePhoto, photo_id)
+        return cast(PhysiquePhoto | None, result)
 
 
 async def _fetch_adherence_read(session_factory: Any, user_id: uuid.UUID) -> str:
