@@ -1,52 +1,68 @@
-# kinetix-ai (AI Physique & Adaptive Training Engine)
+# kinetix-ai
 
-## What is this?
+An AI physique tracking and adaptive training engine that compares your progress photos against your goal physique and builds daily workout tasks around whatever equipment you have.
 
-kinetix-ai is a high-precision AI physique tracking and adaptive workout engine that analyzes progress photos against your goal physique and generates daily training tasks tailored to your available equipment.
+I built this to track my own body transformation using deterministic computer vision alongside multimodal AI. I've wondered for a while if AI can replace a personal trainer, so this app tests that in production.
 
-I built this to track my own body transformation and fitness progression using deterministic computer vision alongside frontier multimodal AI without relying on guesswork or generic fitness templates. I have wondered for a while if AI can be used to replace personal trainers, this application will test that.
-
-It will start as a web app at first and could possibly be transitioned into a mobile app.
-
-You can run the full stack locally with Docker or deploy it directly to cloud infrastructure.
+**Live App:** `https://kinetix-web.fulonline1.workers.dev`
 
 ---
 
-## How I built it
+## Screenshots
 
-### Technologies
-
-- Python 3.12 & FastAPI (Async API layer)
-- PydanticAI (Contract-first structured VLM outputs & provider failover)
-- MediaPipe & OpenCV (Skeletal pose landmark normalization & anthropometric ratios)
-- PostgreSQL & Redis (Multi-tenant persistence & rate limiting)
-- Cloudflare R2 / S3 (Presigned direct image uploads with EXIF stripping)
-- Pydantic Logfire (OpenTelemetry distributed tracing & LLM cost/latency monitoring)
-- Docker & uv (Reproducible multi-stage container builds)
-- Valkey (Rate limiting)
-
-### How it works
-
-1. **Lines up the photos first:** Before any AI sees your pictures, MediaPipe finds your body landmarks (shoulders, waist, hips) to line up the angles and zoom across your starting, current, and goal photos, and measures your shoulder-to-waist ratio.
-2. **Compares your progress:** PydanticAI sends those lined-up photos and measurements to a vision model (with a backup model just in case) to give honest, structured feedback on what’s actually changing.
-3. **Builds your daily workout:** It takes your current progress and whatever equipment you have available if any to give you a clear set of workout tasks for the day.
+| ![](./docs/screenshots/screenshot-1.png) | ![](./docs/screenshots/screenshot-2.png) | ![Daily Workout](./docs/screenshots/screenshot-3.png) |
 
 ---
 
-## How to use it
+## How it works
 
-1. Clone the repository:
+1. **Normalizes the photos before the LLM sees them:** MediaPipe and OpenCV detect and judge between your baseline, current, and goal photos, and compute deterministic shoulder-to-waist and waist-to-hip ratios.
+2. **Compares real visual changes:** PydanticAI sends the aligned images and measurements to a vision-language model for honest feedback on what is actually changing.
+3. **Adapts your daily training:** Combines your latest physique assessment, logged check-in history, injury constraints, and available equipment to generate concrete daily sets, reps, rest times, and execution cues.
 
-   ```bash
-   git clone [https://github.com/](https://github.com/)emmanueluwa/kinetix-ai.git
-   cd kinetix-ai
+---
 
-   ```
+## Architecture & Engineering Decisions
 
-2. Copy the environment template and add your API keys:
+- **Deterministic CV + VLM pipeline:** Separating geometric normalization (MediaPipe/OpenCV) from qualitative reasoning (PydanticAI) stops lighting, distance, and posture shifts from hallucinating progress.
+- **Direct-to-object-storage uploads:** Photos upload via presigned URLs to Cloudflare R2 / S3 with EXIF metadata stripped before processing.
+- **Production observability & protection:** Full OpenTelemetry tracing and token/latency telemetry via Pydantic Logfire, backed by PostgreSQL persistence and Redis/Valkey rate limiting.
+- **Automated CI/CD:** GitHub Actions runs linting, type-checking, and test suites on every push before deploying the frontend to Cloudflare Workers and the backend to Render.
+- **Split-edge deployment:** Next.js frontend deployed on Cloudflare Workers (`@opennextjs/cloudflare`) talking to an async FastAPI backend on Render, complete with cold-start detection and health-polling recovery.
 
-   ```bash
-   cp backend/.env.example backend/.env
+---
 
-   cd backend && uv sync && uv run uvicorn app.main:app --reload
-   ```
+## Stack
+
+- **Frontend:** Next.js 16, React, TypeScript, Tailwind CSS, Cloudflare Workers (OpenNext)
+- **Backend:** Python 3.12, FastAPI (async), PydanticAI, MediaPipe, OpenCV
+- **Data & Infra:** PostgreSQL, Redis / Valkey, Cloudflare R2 (S3-compatible), Docker, `uv`
+- **CI/CD & Observability:** GitHub Actions, Pydantic Logfire (OpenTelemetry)
+
+---
+
+## Run locally
+
+### 1. Clone and configure environment
+
+```bash
+git clone [https://github.com/emmanueluwa/kinetix-ai.git](https://github.com/emmanueluwa/kinetix-ai.git)
+cd kinetix-ai
+cp backend/.env.example backend/.env
+```
+
+### 2. Start the backend
+
+```bash
+cd backend
+uv sync
+uv run uvicorn app.main:app --reload
+```
+
+### 3. Start the frontend
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
