@@ -12,6 +12,9 @@ import { BackendWakeOverlay } from "./BackendWakeOverlay";
 
 export const BACKEND_WAKING_EVENT = "kinetix:backend-waking";
 
+const DEFAULT_BOOTING_MESSAGE =
+  "We are booting up the system to prepare for use. Hang tight for just a moment.";
+
 export interface BackendWakeEventDetail {
   reason?: string;
 }
@@ -39,7 +42,7 @@ export function notifyBackendWaking(reason?: string): void {
   }
   window.dispatchEvent(
     new CustomEvent<BackendWakeEventDetail>(BACKEND_WAKING_EVENT, {
-      detail: { reason },
+      detail: { reason: reason?.trim() || DEFAULT_BOOTING_MESSAGE },
     }),
   );
 }
@@ -57,12 +60,14 @@ function looksLikeColdStartError(value: unknown): string | null {
   }
   if (
     lower.includes("server warm-up") ||
+    lower.includes("starting up") ||
     lower.includes("took longer than expected") ||
     lower.includes("unable to reach the server") ||
+    lower.includes("unable to reach the service") ||
     lower.includes("failed to fetch") ||
     lower.includes("networkerror")
   ) {
-    return message;
+    return DEFAULT_BOOTING_MESSAGE;
   }
   return null;
 }
@@ -70,12 +75,12 @@ function looksLikeColdStartError(value: unknown): string | null {
 export function Providers({ children }: { children: React.ReactNode }) {
   const clientId = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "").trim();
   const [isWakingOverlayOpen, setIsWakingOverlayOpen] = useState(false);
-  const [wakeReason, setWakeReason] = useState<string | null>(null);
+  const [wakeReason, setWakeReason] = useState<string | null>(
+    DEFAULT_BOOTING_MESSAGE,
+  );
 
   const openWakeOverlay = useCallback((reason?: string) => {
-    if (reason && reason.trim()) {
-      setWakeReason(reason.trim());
-    }
+    setWakeReason(reason?.trim() || DEFAULT_BOOTING_MESSAGE);
     setIsWakingOverlayOpen(true);
   }, []);
 

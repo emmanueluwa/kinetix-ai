@@ -8,10 +8,13 @@ const RAW_API_BASE =
   "http://localhost:8000";
 const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, "");
 const HEALTH_URL = `${API_BASE_URL}/health`;
-const YOUTUBE_EMBED_URL =
-  "https://www.youtube.com/embed/pctetuh6GZI?autoplay=1&mute=1&playsinline=1";
+const LOCAL_VIDEO_SRC = "/wake-preview.mp4";
+
 const POLL_INTERVAL_MS = 2500;
 const HEALTH_TIMEOUT_MS = 4000;
+const MAX_CHECKS = 40;
+
+type OverlayState = "booting" | "ready" | "slow";
 
 export interface BackendWakeOverlayProps {
   open: boolean;
@@ -26,9 +29,17 @@ export function BackendWakeOverlay({
   onReady,
   reason,
 }: BackendWakeOverlayProps) {
-  const [isAwake, setIsAwake] = useState(false);
-  const [pollCount, setPollCount] = useState(0);
+  const [state, setState] = useState<OverlayState>("booting");
+  const [checks, setChecks] = useState(0);
+  const [videoAvailable, setVideoAvailable] = useState(true);
+  const [runId, setRunId] = useState(0);
+
   const readyNotifiedRef = useRef(false);
+  const onReadyRef = useRef(onReady);
+
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
 
   const checkHealth = useCallback(
     async (signal: AbortSignal): Promise<boolean> => {
@@ -46,20 +57,44 @@ export function BackendWakeOverlay({
     [],
   );
 
+  const restartChecks = useCallback(() => {
+    readyNotifiedRef.current = false;
+    setChecks(0);
+    setState("booting");
+    setRunId((prev) => prev + 1);
+  }, []);
+
+  const handleDismiss = useCallback(() => {
+    readyNotifiedRef.current = false;
+    setChecks(0);
+    setState("booting");
+    onDismiss();
+  }, [onDismiss]);
+
   useEffect(() => {
     if (!open) {
       return;
     }
 
     readyNotifiedRef.current = false;
+
     let cancelled = false;
     let timerId: ReturnType<typeof setTimeout> | undefined;
     let activeController: AbortController | null = null;
+    let attempt = 0;
 
     const poll = async () => {
       if (cancelled) {
         return;
       }
+
+      if (attempt === 0) {
+        setState("booting");
+      }
+
+      attempt += 1;
+      setChecks(attempt);
+
       activeController = new AbortController();
       const timeoutId = setTimeout(() => {
         activeController?.abort();
@@ -72,14 +107,17 @@ export function BackendWakeOverlay({
         return;
       }
 
-      setPollCount((prev) => prev + 1);
-
       if (healthy) {
-        setIsAwake(true);
+        setState("ready");
         if (!readyNotifiedRef.current) {
           readyNotifiedRef.current = true;
-          onReady?.();
+          onReadyRef.current?.();
         }
+        return;
+      }
+
+      if (attempt >= MAX_CHECKS) {
+        setState("slow");
         return;
       }
 
@@ -94,15 +132,34 @@ export function BackendWakeOverlay({
       if (timerId !== undefined) {
         clearTimeout(timerId);
       }
-      readyNotifiedRef.current = false;
-      setIsAwake(false);
-      setPollCount(0);
     };
-  }, [open, checkHealth, onReady]);
+  }, [open, runId, checkHealth]);
 
   if (!open) {
     return null;
   }
+
+  const pillLabel =
+    state === "ready"
+      ? "Ready"
+      : state === "slow"
+        ? "Still starting"
+        : "Preparing your workspace";
+
+  const title =
+    state === "ready"
+      ? "Everything is ready"
+      : state === "slow"
+        ? "Taking a little longer than usual"
+        : "We are booting up the system to prepare for use";
+
+  const subtitle =
+    state === "ready"
+      ? "Your session is ready. Continue to the website whenever you're set."
+      : state === "slow"
+        ? "The system is still finishing startup. You can continue to the website now or check again."
+        : reason ||
+          "We are booting up the system to prepare for use. Hang tight for just a moment.";
 
   return (
     <div
@@ -111,67 +168,72 @@ export function BackendWakeOverlay({
       aria-labelledby="wake-overlay-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/95 p-4 text-zinc-100 backdrop-blur-md"
     >
-      <div className="w-full max-w-2xl rounded-2xl border border-zinc-800 bg-zinc-900/95 p-6 shadow-2xl">
+      <div className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-zinc-900/95 p-6 shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <span className="inline-flex items-center gap-2 rounded-full border border-zinc-700/80 bg-zinc-800/80 px-3 py-1 text-xs font-medium text-zinc-200">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  isAwake ? "bg-emerald-400" : "animate-pulse bg-amber-400"
-                }`}
-              />
-              {isAwake ? "Backend Online" : "Render Spun Down — Waking Up"}
-            </span>
-            <h2
-              id="wake-overlay-title"
-              className="mt-3 text-xl font-semibold tracking-tight text-white"
-            >
-              {isAwake
-                ? "Kinetix AI backend is ready"
-                : "Spinning up the Kinetix AI backend..."}
-            </h2>
-          </div>
+          <span className="inline-flex items-center gap-2 rounded-full border border-zinc-700/80 bg-zinc-800/80 px-3 py-1 text-xs font-medium text-zinc-200">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                state === "ready"
+                  ? "bg-emerald-400"
+                  : state === "slow"
+                    ? "bg-amber-400"
+                    : "animate-pulse bg-sky-400"
+              }`}
+            />
+            {pillLabel}
+          </span>
 
           <span className="font-mono text-xs text-zinc-400">
-            {isAwake ? "200 OK" : `Checks: ${pollCount}`}
+            {state === "ready"
+              ? "Ready"
+              : `Checks: ${Math.min(checks, MAX_CHECKS)}/${MAX_CHECKS}`}
           </span>
         </div>
 
-        <p className="mt-2 text-sm text-zinc-300">
-          {isAwake
-            ? "Startup checks passed. Click Return to site to continue."
-            : reason ||
-              "Idle Render instances spin down automatically. Watch while the server boots."}
-        </p>
+        <h2
+          id="wake-overlay-title"
+          className="mt-3 text-xl font-semibold tracking-tight text-white"
+        >
+          {title}
+        </h2>
 
-        <div className="mt-5 overflow-hidden rounded-xl border border-zinc-800 bg-black">
-          <div className="aspect-video w-full">
-            <iframe
-              src={YOUTUBE_EMBED_URL}
-              title="Waking up Kinetix AI"
-              className="h-full w-full border-0"
-              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-              allowFullScreen
-            />
+        <p className="mt-2 text-sm leading-relaxed text-zinc-300">{subtitle}</p>
+
+        {videoAvailable && (
+          <div className="mt-5 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+            <div className="aspect-video w-full">
+              <video
+                src={LOCAL_VIDEO_SRC}
+                autoPlay
+                loop
+                muted
+                playsInline
+                onError={() => setVideoAvailable(false)}
+                className="h-full w-full object-cover"
+              />
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onDismiss}
-            className="rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:bg-zinc-700"
+            onClick={restartChecks}
+            className="rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:bg-zinc-700 cursor-pointer"
           >
-            Continue in background
+            Check again
           </button>
 
           <button
             type="button"
-            disabled={!isAwake}
-            onClick={onDismiss}
-            className="rounded-lg bg-sky-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
+            onClick={handleDismiss}
+            className={`rounded-lg px-5 py-2.5 text-sm font-semibold transition cursor-pointer ${
+              state === "ready"
+                ? "bg-emerald-400 text-zinc-950 hover:bg-emerald-300"
+                : "bg-sky-500 text-zinc-950 hover:bg-sky-400"
+            }`}
           >
-            {isAwake ? "Return to site" : "Waiting for server..."}
+            Continue to website
           </button>
         </div>
       </div>

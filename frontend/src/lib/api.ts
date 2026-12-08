@@ -98,7 +98,7 @@ export interface DailyWorkout {
 }
 
 export class UnauthorizedError extends Error {
-  constructor(message = "Invalid or expired authentication token.") {
+  constructor(message = "Your session has expired. Please sign in again.") {
     super(message);
     this.name = "UnauthorizedError";
   }
@@ -112,6 +112,8 @@ const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, "");
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const COLD_START_HINT_DELAY_MS = 4_000;
+const BOOTING_MESSAGE =
+  "We are booting up the system to prepare for use. Hang tight for just a moment.";
 
 async function parseErrorDetail(response: Response): Promise<string> {
   try {
@@ -125,12 +127,12 @@ async function parseErrorDetail(response: Response): Promise<string> {
   } catch {
     // Non-JSON error body
   }
-  return `Request failed with status ${response.status}`;
+  return "We couldn't complete that request right now. Please try again.";
 }
 
 export async function issueDevToken(userId?: string): Promise<string> {
   const coldStartTimer = setTimeout(() => {
-    notifyBackendWaking("Backend is waking up from Render idle state...");
+    notifyBackendWaking(BOOTING_MESSAGE);
   }, COLD_START_HINT_DELAY_MS);
 
   try {
@@ -142,7 +144,7 @@ export async function issueDevToken(userId?: string): Promise<string> {
     });
     if (!response.ok) {
       if (TRANSIENT_GATEWAY_STATUSES.has(response.status)) {
-        notifyBackendWaking("Render backend is spinning up...");
+        notifyBackendWaking(BOOTING_MESSAGE);
       }
       throw new Error(await parseErrorDetail(response));
     }
@@ -150,9 +152,7 @@ export async function issueDevToken(userId?: string): Promise<string> {
     return data.access_token;
   } catch (err) {
     if (isTransientNetworkError(err)) {
-      notifyBackendWaking(
-        "Unable to reach backend yet — waiting for Render to boot...",
-      );
+      notifyBackendWaking(BOOTING_MESSAGE);
     }
     throw err;
   } finally {
@@ -187,7 +187,7 @@ export async function deleteSavedWorkout(
 ): Promise<UserProfile> {
   const trimmedId = workoutId.trim();
   if (!trimmedId) {
-    throw new Error("Saved workout ID is required.");
+    throw new Error("Please select a saved workout first.");
   }
   const response = await authedFetch(
     `/api/v1/profile/saved-workouts/${encodeURIComponent(trimmedId)}`,
@@ -306,7 +306,7 @@ export async function deletePhoto(
 ): Promise<void> {
   const trimmedId = photoId.trim();
   if (!trimmedId) {
-    throw new Error("Photo ID is required.");
+    throw new Error("Please select a photo first.");
   }
   await authedFetch(`/api/v1/photos/${encodeURIComponent(trimmedId)}`, token, {
     method: "DELETE",
@@ -326,7 +326,7 @@ export async function deleteWorkout(
 ): Promise<void> {
   const trimmedId = planId.trim();
   if (!trimmedId) {
-    throw new Error("Workout plan ID is required.");
+    throw new Error("Please select a workout session first.");
   }
   await authedFetch(
     `/api/v1/workouts/${encodeURIComponent(trimmedId)}`,
@@ -386,14 +386,14 @@ function toUserFriendlyNetworkError(err: unknown): Error {
     (err.name === "TimeoutError" || err.name === "AbortError")
   ) {
     const message =
-      "The request took longer than expected (possibly due to server warm-up). Please try again.";
-    notifyBackendWaking(message);
+      "This is taking a little longer than usual while the system finishes starting up. Please try again in a moment.";
+    notifyBackendWaking(BOOTING_MESSAGE);
     return new Error(message);
   }
   if (err instanceof TypeError) {
     const message =
-      "Unable to reach the server right now. Check your connection and try again.";
-    notifyBackendWaking(message);
+      "Unable to reach the service right now. Check your connection and try again.";
+    notifyBackendWaking(BOOTING_MESSAGE);
     return new Error(message);
   }
   if (
@@ -401,13 +401,13 @@ function toUserFriendlyNetworkError(err: unknown): Error {
     err.message.toLowerCase().includes("networkerror")
   ) {
     const message =
-      "Unable to reach the server right now. Check your connection and try again.";
-    notifyBackendWaking(message);
+      "Unable to reach the service right now. Check your connection and try again.";
+    notifyBackendWaking(BOOTING_MESSAGE);
     return new Error(message);
   }
   return err instanceof Error
     ? err
-    : new Error("Something went wrong while contacting the server.");
+    : new Error("Something went wrong. Please try again.");
 }
 
 const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
@@ -428,9 +428,7 @@ async function handleFailedResponse(response: Response): Promise<never> {
     throw new UnauthorizedError(detail);
   }
   if (TRANSIENT_GATEWAY_STATUSES.has(response.status)) {
-    notifyBackendWaking(
-      "Render backend is spinning up from idle. Hang tight while it finishes starting.",
-    );
+    notifyBackendWaking(BOOTING_MESSAGE);
   }
   if (response.status >= 500) {
     throw new Error(
@@ -464,9 +462,7 @@ export async function authedFetch(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const coldStartTimer = setTimeout(() => {
-      notifyBackendWaking(
-        "Render backend is waking up from idle. Watch while the server boots.",
-      );
+      notifyBackendWaking(BOOTING_MESSAGE);
     }, COLD_START_HINT_DELAY_MS);
 
     let response: Response;
@@ -480,9 +476,7 @@ export async function authedFetch(
       });
     } catch (err) {
       if (attempt < maxAttempts && isTransientNetworkError(err)) {
-        notifyBackendWaking(
-          "Render backend is waking up from idle. Watch while the server boots.",
-        );
+        notifyBackendWaking(BOOTING_MESSAGE);
         await new Promise((resolve) => setTimeout(resolve, 600));
         continue;
       }
@@ -499,9 +493,7 @@ export async function authedFetch(
       attempt < maxAttempts &&
       TRANSIENT_GATEWAY_STATUSES.has(response.status)
     ) {
-      notifyBackendWaking(
-        "Render backend is spinning up from idle. Watch while the server boots.",
-      );
+      notifyBackendWaking(BOOTING_MESSAGE);
       await new Promise((resolve) => setTimeout(resolve, 600));
       continue;
     }
@@ -510,7 +502,7 @@ export async function authedFetch(
   }
 
   throw new Error(
-    "Unable to reach the server right now. Check your connection and try again.",
+    "Unable to reach the service right now. Check your connection and try again.",
   );
 }
 

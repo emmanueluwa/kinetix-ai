@@ -126,7 +126,9 @@ export function useKinetixWorkspace() {
         !/missing authentication token/i.test(reason);
 
       if (wasAuthenticated || explicitReason) {
-        setErrorMessage("Your session expired. Sign in with Google to continue.");
+        setErrorMessage(
+          "Your session expired. Sign in with Google to continue.",
+        );
       } else {
         setErrorMessage(null);
       }
